@@ -17,7 +17,7 @@ OUT = os.path.join(BASE, "docs")
 
 BANNER = """<div style="background:#fff4d6;color:#5c3d00;font-size:13px;padding:8px 16px;line-height:1.6;border-bottom:1px solid #f0d58a">
 <b>テスト版です。</b>入力した内容はお使いの端末のブラウザの中だけに保存され、ほかの人とは共有されません。本は実在の本の一覧ですが、票と書店はすべて架空のお試しデータです。
-<span style="white-space:nowrap">｜ <a href="index.html">投票ページ</a> ｜ <a href="store.html">店舗申請</a> ｜ <a href="admin.html">管理ページ</a></span>
+<span style="white-space:nowrap">｜ <a href="index.html">投票ページ</a> ｜ <a href="store.html">お店の申し込み</a> ｜ <a href="admin.html">管理ページ</a></span>
 </div>"""
 
 HEAD = """<meta name="robots" content="noindex, nofollow">
@@ -60,7 +60,7 @@ def main():
         with open(os.path.join(SRC, name), encoding="utf-8") as f:
             s = f.read()
         s = s.replace('href="/style.css"', 'href="style.css"').replace('src="/img/', 'src="img/')
-        s = s.replace('"/print.html?store=', '"print.html?store=')
+        s = s.replace('"/print.html?store=', '"print.html?store=').replace('"/print.html?t=', '"print.html?t=')
         s = must_replace(s, "</head>", HEAD, name)
         if name != "print.html":
             s = s.replace("<body>", "<body>\n" + BANNER, 1).replace('<body class="admin">', '<body class="admin">\n' + BANNER, 1)
@@ -73,8 +73,6 @@ def main():
                              '        <h2 style="margin-top:18px">テスト用データ</h2><p class="muted">この端末に保存された内容を消して、最初のお試しデータに戻します。</p>'
                              '<button class="danger" onclick="demoReset()">お試しデータに戻す</button>', name)
             s = s.replace(".layout { display: grid", ".layout { display: grid")
-        if name == "print.html":
-            s = must_replace(s, 'const url = location.origin + "/";', 'const url = location.href.replace(/print\\.html.*$/, "");', name)
         with open(os.path.join(OUT, name), "w", encoding="utf-8") as f:
             f.write(s)
     # 管理ページの左メニューが帯の分だけずれないように

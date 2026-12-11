@@ -3,13 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>本屋大賞 参加店舗の申請（試作）</title>
+<title>本屋大賞 参加店舗の申し込み（試作）</title>
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
 <header>
-  <h1>本屋大賞 参加店舗の申請</h1>
-  <p>お店の情報と投票する従業員さんの人数を教えてください。人数分の投票券（ID）を発行します。</p>
+  <h1>本屋大賞 参加店舗の申し込み</h1>
+  <p>お店の情報と、発行する投票券（ID）の枚数を教えてください。投票券のお知らせはメールでお届けします。</p>
 </header>
 <main>
   <div class="hero"><img src="/img/store_apply.jpg" alt="店長がスタッフに投票券を手渡すイラスト"></div>
@@ -19,33 +19,53 @@
     <label for="branch">店舗名・支店名</label><input id="branch" type="text" maxlength="80" placeholder="例：駅前店">
     <label for="pref">都道府県（必須）</label>
     <select id="pref"><option value="">選んでください</option></select>
-    <label for="contact">お店の連絡先（必須）</label>
-    <input id="contact" type="text" maxlength="120" placeholder="店舗の代表電話、またはお店のメールアドレス">
-    <p class="muted">個人の携帯番号・個人のメールアドレスではなく、お店の代表連絡先をご記入ください。</p>
-    <label for="n">投票する従業員さんの人数（必須）</label><input id="n" type="number" min="1" max="200" placeholder="例：8">
+    <label for="email">投票券のお知らせを受け取るメールアドレス（必須）</label>
+    <input id="email" type="email" maxlength="120" placeholder="例：shop@example.com" autocomplete="email">
+    <label for="email2">確認のため、もう一度（必須）</label>
+    <input id="email2" type="email" maxlength="120" placeholder="同じメールアドレスを入力" autocomplete="off">
+    <p class="muted">できるだけお店の共有アドレスをお使いください。このアドレスに、投票券の印刷と使用状況の確認ができる「お店専用ページ」のご案内が届きます。</p>
+    <label for="contact">お店の電話番号（任意）</label>
+    <input id="contact" type="tel" maxlength="40" placeholder="例：03-0000-0000（店舗代表）">
+    <label for="n">発行する投票券（ID）の枚数（必須）</label>
+    <div class="row" style="flex-wrap:nowrap"><input id="n" type="number" min="1" max="200" placeholder="例：8" style="max-width:140px"><span>枚</span></div>
+    <p class="muted">投票する従業員さんの人数と同じ枚数にしてください（1人1枚）。最大200枚です。</p>
     <label style="font-weight:400;display:flex;gap:8px;align-items:flex-start;margin-top:16px">
       <input id="agree" type="checkbox" style="margin-top:6px">
       <span>発行された投票券は、従業員1人につき1枚ずつお配りします。1人が複数の投票券を使うことはしません。</span>
     </label>
     <div id="m"></div>
-    <button class="big" id="send" style="margin-top:14px">申請する</button>
+    <button class="big" id="send" style="margin-top:14px">申し込む</button>
   </section>
   <section class="card hidden" id="done">
     <img class="pic" src="/img/done.jpg" alt="">
-    <h2 style="text-align:center">申請を受け付けました</h2>
-    <div class="msg ok">事務局で内容を確認のうえ、投票券（ID一覧）をお店の連絡先へお送りします。</div>
+    <h2 style="text-align:center" id="dttl">申請を受け付けました</h2>
+    <div class="msg ok" id="dmsg"></div>
+    <div class="hidden" id="prev"><h2 style="font-size:15px">お店に届くメール（テスト版の見本）</h2>
+      <p class="muted" id="prevHead" style="margin:0 0 6px"></p>
+      <div class="mailbody" id="prevBody"></div></div>
   </section>
 </main>
 <script>
 const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const P = "北海道 青森県 岩手県 宮城県 秋田県 山形県 福島県 茨城県 栃木県 群馬県 埼玉県 千葉県 東京都 神奈川県 新潟県 富山県 石川県 福井県 山梨県 長野県 岐阜県 静岡県 愛知県 三重県 滋賀県 京都府 大阪府 兵庫県 奈良県 和歌山県 鳥取県 島根県 岡山県 広島県 山口県 徳島県 香川県 愛媛県 高知県 福岡県 佐賀県 長崎県 熊本県 大分県 宮崎県 鹿児島県 沖縄県".split(" ");
 $("pref").innerHTML += P.map(p => `<option>${p}</option>`).join("");
 $("send").onclick = async () => {
   const r = await (await fetch("/api/store-apply", {method: "POST", headers: {"Content-Type": "application/json"},
     body: JSON.stringify({name: $("name").value, branch: $("branch").value, pref: $("pref").value,
+      email: $("email").value.trim(), email2: $("email2").value.trim(),
       contact: $("contact").value, staff_count: $("n").value, agree: $("agree").checked})})).json();
   if (!r.ok) { $("m").innerHTML = `<div class="msg err"></div>`; $("m").firstChild.textContent = r.error; return; }
-  $("form").classList.add("hidden"); $("done").classList.remove("hidden");
+  $("dmsg").textContent = r.auto
+    ? `${$("n").value}枚の投票券（ID）を発行しました。${$("email").value.trim()} に「お店専用ページ」のご案内をお送りしました。そのページから投票券を印刷してお配りください。`
+    : `${$("email").value.trim()} に受付のメールをお送りしました。事務局で確認のあと投票券（ID）を発行し、同じアドレスにお知らせします。`;
+  $("dttl").textContent = r.auto ? "投票券を発行しました" : "申請を受け付けました";
+  if (r.mail_preview) {
+    $("prev").classList.remove("hidden");
+    $("prevHead").textContent = `宛先：${r.mail_preview.to}　件名：${r.mail_preview.subject}`;
+    $("prevBody").innerHTML = esc(r.mail_preview.body).replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank">$1</a>');
+  }
+  $("form").classList.add("hidden"); $("done").classList.remove("hidden"); scrollTo(0, 0);
 };
 </script>
 </body>

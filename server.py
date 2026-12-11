@@ -71,6 +71,9 @@ CREATE TABLE IF NOT EXISTS books(
 CREATE TABLE IF NOT EXISTS merges(src TEXT PRIMARY KEY, dst TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS dismissed(a TEXT, b TEXT, PRIMARY KEY(a, b));
 CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS outbox(
+  id INTEGER PRIMARY KEY, store_id INTEGER, kind TEXT, to_addr TEXT, subject TEXT, body TEXT,
+  created_at TEXT, status TEXT, note TEXT);
 """
 
 
@@ -127,7 +130,7 @@ def init_db():
     os.makedirs(DATA_DIR, exist_ok=True)
     con = db()
     con.executescript(SCHEMA)
-    for table, col in (("ballots", "void_at"), ("stores", "view_token")):
+    for table, col in (("ballots", "void_at"), ("stores", "view_token"), ("stores", "email")):
         cols = [r[1] for r in con.execute(f"PRAGMA table_info({table})")]
         if col not in cols:
             con.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT")
@@ -135,6 +138,7 @@ def init_db():
     con.execute("INSERT OR IGNORE INTO settings VALUES('paused',?)", ("1" if old == "0" else "0",))
     con.execute("INSERT OR IGNORE INTO settings VALUES('start','')")
     con.execute("INSERT OR IGNORE INTO settings VALUES('end','')")
+    con.execute("INSERT OR IGNORE INTO settings VALUES('auto_max','0')")
     con.close()
     if not os.path.exists(PW_PATH):
         with open(PW_PATH, "w") as f:
@@ -416,6 +420,82 @@ def store_detail(con, sid):
             "books": [{"title": t, "n": n} for t, n in books.most_common(10)]}
 
 
+# ------------------------------------------------------------------ メール
+SMTP_PATH = os.path.join(DATA_DIR, "smtp.json")
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def store_name(s):
+    return (s["name"] + " " + (s["branch"] or "")).strip()
+
+
+def period_text(con):
+    v = vote_state(con)
+
+    def f(x):
+        if not x:
+            return "未定"
+        d = datetime.strptime(x, "%Y-%m-%dT%H:%M")
+        return f"{d.year}年{d.month}月{d.day}日（{'月火水木金土日'[d.weekday()]}）{d.hour}:{d.minute:02d}"
+    return f"{f(v['start'])} 〜 {f(v['end'])}"
+
+
+def mail_text(con, s, kind, base):
+    """お店に送るメールの文面。kind: received（受付）／issued（発行）"""
+    name = store_name(s)
+    sign = "\n\n――――――――――\n本屋大賞 実行委員会 事務局\n※このメールは送信専用です。"
+    if kind == "received":
+        return ("【本屋大賞】参加のお申し込みを受け付けました",
+                f"{name} ご担当者さま\n\n本屋大賞の投票へのお申し込みをありがとうございます。\n"
+                f"以下の内容で受け付けました。\n\n・お店：{name}（{s['pref']}）\n・投票券（ID）の発行枚数：{s['staff_count']}枚\n\n"
+                "事務局で内容を確認したあと、投票券（ID）を発行し、このメールアドレスへお知らせします。"
+                "しばらくお待ちください。" + sign)
+    n = con.execute("SELECT COUNT(*) FROM ballots WHERE store_id=? AND void_at IS NULL", (s["id"],)).fetchone()[0]
+    page = base + "status.html?t=" + s["view_token"]
+    return ("【本屋大賞】投票券（ID）を発行しました",
+            f"{name} ご担当者さま\n\n本屋大賞の投票券（ID）を {n}枚 発行しました。\n\n"
+            f"■ お店専用のページ\n{page}\n\n"
+            "このページから、投票券の印刷と、何枚が投票に使われたかの確認ができます。\n"
+            "印刷した投票券は点線で切り取り、従業員さん1人に1枚ずつお配りください。\n"
+            "※このページのアドレスはお店の方だけで管理し、外には出さないでください。\n\n"
+            f"■ 投票の受付期間\n{period_text(con)}\n\n"
+            f"■ 投票ページ（従業員さんが投票するページ）\n{base}" + sign)
+
+
+def send_mail(con, s, kind, base):
+    """送ったメールは必ず控え（outbox）に残す。data/smtp.json があれば実際に送る"""
+    subject, body = mail_text(con, s, kind, base)
+    status, note = "saved", "送信設定がないため控えだけ保存"
+    if os.path.exists(SMTP_PATH):
+        try:
+            import smtplib
+            from email.message import EmailMessage
+            with open(SMTP_PATH) as f:
+                cfg = json.load(f)
+            m = EmailMessage()
+            m["Subject"], m["From"], m["To"] = subject, cfg["from"], s["email"]
+            m.set_content(body)
+            with smtplib.SMTP(cfg["host"], int(cfg.get("port", 587)), timeout=15) as smtp:
+                smtp.starttls()
+                smtp.login(cfg["user"], cfg["password"])
+                smtp.send_message(m)
+            status, note = "sent", ""
+        except Exception as e:
+            status, note = "error", str(e)[:200]
+    con.execute("INSERT INTO outbox(store_id, kind, to_addr, subject, body, created_at, status, note) VALUES(?,?,?,?,?,?,?,?)",
+                (s["id"], kind, s["email"], subject, body, now_str(), status, note))
+    return {"status": status, "subject": subject, "body": body, "to": s["email"]}
+
+
+def approve_store(con, sid, n):
+    con.execute("BEGIN IMMEDIATE")
+    con.execute("UPDATE stores SET status='approved', view_token=COALESCE(view_token, ?) WHERE id=?",
+                (secrets.token_urlsafe(12), sid))
+    made = issue_codes(con, sid, n)
+    con.execute("COMMIT")
+    return made
+
+
 # ------------------------------------------------------------------ HTTP
 class Handler(BaseHTTPRequestHandler):
     server_version = "VoteProto/1.0"
@@ -513,17 +593,34 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"ok": True, "store": (s["name"] + " " + (s["branch"] or "")).strip(),
                                        "issued": issued, "used": used, "unused": issued - used,
                                        "rate": round(used / issued * 100) if issued else 0, "vote": vote_state(con)})
+            if p == "/api/store-ballots":
+                if self.too_many_fails():
+                    return self.err("しばらく時間をおいてください", 429)
+                t = (q.get("t") or [""])[0]
+                s = con.execute("SELECT * FROM stores WHERE view_token=? AND status='approved'", (t,)).fetchone() if t else None
+                if not s:
+                    self.add_fail()
+                    return self.err("このページは見つかりません。届いたURLをもう一度ご確認ください。", 404)
+                rows = con.execute("SELECT code FROM ballots WHERE store_id=? AND void_at IS NULL ORDER BY issued_at, code",
+                                   (s["id"],)).fetchall()
+                return self.send_json({"store": {"name": s["name"], "branch": s["branch"]},
+                                       "ballots": [{"code": fmt_code(r["code"]), "used": False} for r in rows]})
             if not p.startswith("/api/admin/"):
                 return self.err("not found", 404)
             if not self.is_admin():
                 return self.err("ログインしてください", 401)
+            if p == "/api/admin/outbox":
+                rows = con.execute("SELECT o.*, s.name, s.branch FROM outbox o LEFT JOIN stores s ON s.id=o.store_id "
+                                   "ORDER BY o.id DESC LIMIT 200").fetchall()
+                return self.send_json({"mails": [dict(r) for r in rows], "smtp": os.path.exists(SMTP_PATH),
+                                       "auto_max": int(get_setting(con, "auto_max") or 0)})
             if p == "/api/admin/stores":
                 rows = con.execute("""SELECT s.*,
                     (SELECT COUNT(*) FROM ballots b WHERE b.store_id=s.id AND void_at IS NULL) issued,
                     (SELECT COUNT(*) FROM ballots b WHERE b.store_id=s.id AND used_at IS NOT NULL) used
                     FROM stores s ORDER BY s.status='approved', s.id DESC""").fetchall()
                 return self.send_json({"stores": [dict(r) for r in rows], "open": vote_state(con)["open"],
-                                       "vote": vote_state(con)})
+                                       "vote": vote_state(con), "auto_max": int(get_setting(con, "auto_max") or 0)})
             if p == "/api/admin/ballots":
                 sid = int((q.get("store_id") or ["0"])[0])
                 s = con.execute("SELECT * FROM stores WHERE id=?", (sid,)).fetchone()
@@ -675,24 +772,40 @@ class Handler(BaseHTTPRequestHandler):
             raise
         return self.send_json({"ok": True})
 
+    def base_url(self):
+        return f"http://{self.headers.get('Host') or '127.0.0.1:%d' % PORT}/"
+
     def api_apply(self, con, d):
         name = str(d.get("name") or "").strip()[:80]
         branch = str(d.get("branch") or "").strip()[:80]
         pref = str(d.get("pref") or "").strip()[:10]
-        contact = str(d.get("contact") or "").strip()[:120]
+        email = str(d.get("email") or "").strip()[:120]
+        contact = str(d.get("contact") or "").strip()[:40]
         try:
             n = int(d.get("staff_count"))
         except Exception:
             n = 0
-        if not name or not pref or not contact:
-            return self.err("店名・都道府県・お店の連絡先は必須です。")
+        if not name or not pref:
+            return self.err("書店名と都道府県は必須です。")
+        if not EMAIL_RE.match(email):
+            return self.err("投票券のお知らせを送るメールアドレスを正しく入力してください。")
+        if email != str(d.get("email2") or "").strip():
+            return self.err("確認用のメールアドレスが一致しません。")
         if not (1 <= n <= MAX_STAFF_PER_STORE):
-            return self.err(f"人数は1〜{MAX_STAFF_PER_STORE}人で入力してください。")
+            return self.err(f"発行枚数は1〜{MAX_STAFF_PER_STORE}枚で入力してください。")
         if not d.get("agree"):
             return self.err("「IDは従業員1人に1枚配る」への同意が必要です。")
-        con.execute("INSERT INTO stores(name, branch, pref, contact, staff_count, created_at) VALUES(?,?,?,?,?,?)",
-                    (name, branch, pref, contact, n, now_str()))
-        return self.send_json({"ok": True})
+        with write_lock:
+            cur = con.execute("INSERT INTO stores(name, branch, pref, contact, email, staff_count, created_at) VALUES(?,?,?,?,?,?,?)",
+                              (name, branch, pref, contact, email, n, now_str()))
+            sid = cur.lastrowid
+            auto_max = int(get_setting(con, "auto_max") or 0)
+            auto = 0 < n <= auto_max
+            if auto:
+                approve_store(con, sid, n)
+            s = con.execute("SELECT * FROM stores WHERE id=?", (sid,)).fetchone()
+            mail = send_mail(con, s, "issued" if auto else "received", self.base_url())
+        return self.send_json({"ok": True, "auto": auto, "mail_status": mail["status"]})
 
     def admin_post(self, con, p, d):
         if p == "/api/admin/approve":
@@ -703,12 +816,18 @@ class Handler(BaseHTTPRequestHandler):
             n = int(d.get("count") or s["staff_count"] or 0)
             if not (1 <= n <= MAX_STAFF_PER_STORE):
                 return self.err("発行枚数が正しくありません")
-            con.execute("BEGIN IMMEDIATE")
-            con.execute("UPDATE stores SET status='approved', view_token=COALESCE(view_token, ?) WHERE id=?",
-                        (secrets.token_urlsafe(12), sid))
-            made = issue_codes(con, sid, n)
-            con.execute("COMMIT")
-            return self.send_json({"ok": True, "issued": len(made)})
+            if s["status"] == "approved":
+                return self.err("この店舗はもう承認済みです")
+            made = approve_store(con, sid, n)
+            s = con.execute("SELECT * FROM stores WHERE id=?", (sid,)).fetchone()
+            mail = send_mail(con, s, "issued", self.base_url()) if s["email"] else {"status": "none"}
+            return self.send_json({"ok": True, "issued": len(made), "mail_status": mail["status"]})
+        if p == "/api/admin/resend":
+            s = con.execute("SELECT * FROM stores WHERE id=?", (int(d.get("id") or 0),)).fetchone()
+            if not s or not s["email"]:
+                return self.err("メールアドレスが登録されていません")
+            mail = send_mail(con, s, "issued" if s["status"] == "approved" else "received", self.base_url())
+            return self.send_json({"ok": True, "mail_status": mail["status"]})
         if p == "/api/admin/add-ids":
             sid = int(d.get("id") or 0)
             n = int(d.get("count") or 0)
@@ -760,6 +879,15 @@ class Handler(BaseHTTPRequestHandler):
             con.execute("INSERT OR REPLACE INTO settings VALUES('paused',?)", ("1" if d.get("paused") else "0",))
             con.execute("INSERT OR REPLACE INTO settings VALUES('start',?)", (start,))
             con.execute("INSERT OR REPLACE INTO settings VALUES('end',?)", (end,))
+            return self.send_json({"ok": True})
+        if p == "/api/admin/auto":
+            try:
+                m = int(d.get("auto_max") or 0)
+            except Exception:
+                return self.err("数字で入力してください")
+            if not (0 <= m <= MAX_STAFF_PER_STORE):
+                return self.err(f"0〜{MAX_STAFF_PER_STORE}で入力してください")
+            con.execute("INSERT OR REPLACE INTO settings VALUES('auto_max',?)", (str(m),))
             return self.send_json({"ok": True})
         return self.err("not found", 404)
 
@@ -821,16 +949,18 @@ def seed_demo():
             os.remove(f)
     init_db()
     con = db()
-    stores = [("ひかり書店", "駅前店", "東京都", "03-0000-0001（店舗代表）", 8),
-              ("ブックス青葉", "本店", "宮城県", "aoba-shop@example.com", 12),
-              ("さくら堂書店", "天神店", "福岡県", "092-000-0003（店舗代表）", 10)]
+    stores = [("ひかり書店", "駅前店", "東京都", "03-0000-0001", "hikari-ekimae@example.com", 8),
+              ("ブックス青葉", "本店", "宮城県", "", "aoba-shop@example.com", 12),
+              ("さくら堂書店", "天神店", "福岡県", "092-000-0003", "sakuradou-tenjin@example.com", 10)]
     sids = []
     for s in stores:
-        cur = con.execute("INSERT INTO stores(name, branch, pref, contact, staff_count, status, created_at, view_token) "
-                          "VALUES(?,?,?,?,?,'approved',?,?)", s + (now_str(), secrets.token_urlsafe(12)))
+        cur = con.execute("INSERT INTO stores(name, branch, pref, contact, email, staff_count, status, created_at, view_token) "
+                          "VALUES(?,?,?,?,?,?,'approved',?,?)", s + (now_str(), secrets.token_urlsafe(12)))
         sids.append(cur.lastrowid)
-    con.execute("INSERT INTO stores(name, branch, pref, contact, staff_count, created_at) VALUES(?,?,?,?,?,?)",
-                ("みなと書房", "", "神奈川県", "045-000-0004（店舗代表）", 5, now_str()))
+    cur = con.execute("INSERT INTO stores(name, branch, pref, contact, email, staff_count, created_at) VALUES(?,?,?,?,?,?,?)",
+                      ("みなと書房", "", "神奈川県", "045-000-0004", "minato-shobo@example.com", 40, now_str()))
+    pending_id = cur.lastrowid
+    con.execute("UPDATE settings SET v='30' WHERE k='auto_max'")
     # 受付期間：お試しでは「1週間前から3週間後まで」
     today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
     con.execute("UPDATE settings SET v=? WHERE k='start'", ((today - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M"),))
@@ -851,6 +981,10 @@ def seed_demo():
                     title, author = BOOK_BY_ID[bid]["title"], BOOK_BY_ID[bid]["author"]
                 con.execute("INSERT INTO vote_items(code, position, book_id, title, author) VALUES(?,?,?,?,?)",
                             (code, pos, bid, title, author))
+    base_url = f"http://127.0.0.1:{PORT}/"
+    for sid in sids + [pending_id]:
+        st = con.execute("SELECT * FROM stores WHERE id=?", (sid,)).fetchone()
+        send_mail(con, st, "issued" if st["status"] == "approved" else "received", base_url)
     con.close()
     print("お試しデータを入れました（3店舗承認済み・1店舗申請中・投票18票）")
 

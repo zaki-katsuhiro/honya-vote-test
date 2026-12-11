@@ -22,13 +22,13 @@
 <div class="sheet" id="sheet"></div>
 <script>
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const sid = new URLSearchParams(location.search).get("store");
-fetch("/api/admin/ballots?store_id=" + encodeURIComponent(sid)).then(r => r.json()).then(r => {
+const qs = new URLSearchParams(location.search), sid = qs.get("store"), tk = qs.get("t");
+fetch(tk ? "/api/store-ballots?t=" + encodeURIComponent(tk) : "/api/admin/ballots?store_id=" + encodeURIComponent(sid)).then(r => r.json()).then(r => {
   if (!r.ballots) { document.getElementById("title").textContent = r.error || "表示できません（管理ページでログインしてください）"; return; }
   const name = `${r.store.name} ${r.store.branch || ""}`.trim();
   document.getElementById("title").textContent = `${name}　投票券 ${r.ballots.length}枚`;
-  document.getElementById("note").textContent = "点線で切り取って、従業員さん1人に1枚ずつお配りください。薄く出ているのは投票済みのIDです。";
-  const url = location.origin + "/";
+  document.getElementById("note").textContent = "点線で切り取って、従業員さん1人に1枚ずつお配りください。" + (tk ? "" : "薄く出ているのは投票済みのIDです。");
+  const url = new URL("./", location.href).href;
   document.getElementById("sheet").innerHTML = r.ballots.map(b => `
     <div class="ticket ${b.used ? "used" : ""}">
       <div><h3>本屋大賞 投票券</h3><div class="store">${esc(name)}</div></div>

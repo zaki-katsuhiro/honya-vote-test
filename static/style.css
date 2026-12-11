@@ -142,3 +142,10 @@ tr.sel td { background: #dce9ff !important; }
 #storesTbl td, #storesTbl th { white-space: nowrap; }
 .detail button { white-space: nowrap; }
 @media (max-width: 1250px) { .split { grid-template-columns: 1fr; } .detail { position: static; max-height: none; } }
+
+.mailbody { white-space: pre-wrap; font-size: 13.5px; line-height: 1.7; background: #f7f9fc; border: 1px solid #dfe5ee; border-radius: 8px; padding: 12px 14px; word-break: break-all; }
+.mails .m { border-top: 1px solid #e6ebf2; padding: 10px 0; }
+.mails .m summary { cursor: pointer; display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.mails .m summary b { flex: 1; min-width: 200px; }
+.mails .m summary b { flex: 1 1 auto; }
+.mails .m summary .muted { flex-basis: 100%; font-size: 12.5px; margin-left: 2px; }

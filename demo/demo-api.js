@@ -4,7 +4,7 @@
  */
 (function () {
   "use strict";
-  const KEY = "honyaVoteDemo_v2", ADMIN_KEY = "honyaVoteDemoAdmin";
+  const KEY = "honyaVoteDemo_v3", ADMIN_KEY = "honyaVoteDemoAdmin";
   const MAX_BOOKS = 5, POINTS = [1, 1, 1, 1, 1], MAX_STAFF = 200, DEMO_PW = "demo";
   const ALPHA = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   const BOOKS = window.__BOOKS__ || [], BOOK_INFO = window.__BOOK_INFO__ || {real: false, period: null};
@@ -192,6 +192,29 @@
       books: Object.entries(cnt).sort((x, y) => y[1] - x[1]).slice(0, 10).map(([title, n]) => ({title, n}))};
   }
 
+  // ---------- お店へのメール（テスト版は送らず控えだけ） ----------
+  const baseUrl = () => new URL("./", location.href).href;
+  function periodText() {
+    const v = voteState(), f = x => { if (!x) return "未定"; const d = new Date(x);
+      return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日（${"日月火水木金土"[d.getDay()]}）${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`; };
+    return `${f(v.start)} 〜 ${f(v.end)}`;
+  }
+  function mailText(s, kind) {
+    const name = storeName(s), sign = "\n\n――――――――――\n本屋大賞 実行委員会 事務局\n※このメールは送信専用です。";
+    if (kind === "received") return ["【本屋大賞】参加のお申し込みを受け付けました",
+      `${name} ご担当者さま\n\n本屋大賞の投票へのお申し込みをありがとうございます。\n以下の内容で受け付けました。\n\n・お店：${name}（${s.pref}）\n・投票券（ID）の発行枚数：${s.staff_count}枚\n\n事務局で内容を確認したあと、投票券（ID）を発行し、このメールアドレスへお知らせします。しばらくお待ちください。` + sign];
+    const n = db.ballots.filter(b => b.store_id === s.id && !b.void_at).length, base = baseUrl();
+    return ["【本屋大賞】投票券（ID）を発行しました",
+      `${name} ご担当者さま\n\n本屋大賞の投票券（ID）を ${n}枚 発行しました。\n\n■ お店専用のページ\n${base}status.html?t=${s.view_token}\n\nこのページから、投票券の印刷と、何枚が投票に使われたかの確認ができます。\n印刷した投票券は点線で切り取り、従業員さん1人に1枚ずつお配りください。\n※このページのアドレスはお店の方だけで管理し、外には出さないでください。\n\n■ 投票の受付期間\n${periodText()}\n\n■ 投票ページ（従業員さんが投票するページ）\n${base}` + sign];
+  }
+  function sendMail(s, kind) {
+    const [subject, body] = mailText(s, kind);
+    db.outbox = db.outbox || [];
+    db.outbox.push({id: db.outbox.length + 1, store_id: s.id, kind, to_addr: s.email, subject, body, created_at: nowStr(), status: "saved", note: "テスト版のため実際には送っていません"});
+    return {status: "saved", subject, body, to: s.email};
+  }
+  function approveStore(s, n) { s.status = "approved"; s.view_token = s.view_token || token(); return issue(s.id, n); }
+
   // ---------- 窓口（server.py と同じ住所・同じ返事） ----------
   const ok = (body) => ({status: 200, body: {ok: true, ...body}});
   const ng = (error, status = 400) => ({status, body: {ok: false, error}});
@@ -209,14 +232,24 @@
         const issued = db.ballots.filter(b => b.store_id === s.id && !b.void_at).length, used = db.ballots.filter(b => b.store_id === s.id && b.used_at).length;
         return ok({store: storeName(s), issued, used, unused: issued - used, rate: issued ? Math.round(used / issued * 100) : 0, vote: voteState()});
       }
+      if (path === "/api/store-ballots") {
+        if (tooMany()) return ng("しばらく時間をおいてください", 429);
+        const s = q.t && db.stores.find(s => s.view_token === q.t && s.status === "approved");
+        if (!s) { fails.push(Date.now()); return ng("このページは見つかりません。届いたURLをもう一度ご確認ください。", 404); }
+        return {status: 200, body: {store: {name: s.name, branch: s.branch}, ballots: db.ballots.filter(b => b.store_id === s.id && !b.void_at).map(b => ({code: fmtCode(b.code), used: false}))}};
+      }
       if (!path.startsWith("/api/admin/")) return ng("not found", 404);
       if (!isAdmin()) return ng("ログインしてください", 401);
+      if (path === "/api/admin/outbox") {
+        const mails = (db.outbox || []).slice().reverse().map(m => { const s = db.stores.find(s => s.id === m.store_id) || {}; return {...m, name: s.name, branch: s.branch}; });
+        return {status: 200, body: {mails, smtp: false, auto_max: db.settings.auto_max || 0}};
+      }
       if (path === "/api/admin/stores") {
         const stores = db.stores.map(s => ({...s,
           issued: db.ballots.filter(b => b.store_id === s.id && !b.void_at).length,
           used: db.ballots.filter(b => b.store_id === s.id && b.used_at).length}))
           .sort((a, b) => (a.status === "approved") - (b.status === "approved") || b.id - a.id);
-        return {status: 200, body: {stores, open: voteState().open, vote: voteState()}};
+        return {status: 200, body: {stores, open: voteState().open, vote: voteState(), auto_max: db.settings.auto_max || 0}};
       }
       if (path === "/api/admin/ballots") {
         const s = db.stores.find(s => s.id === +q.store_id); if (!s) return ng("店舗がありません", 404);
@@ -266,11 +299,17 @@
     if (path === "/api/store-apply") {
       const f = k => String(d[k] || "").trim();
       const n = parseInt(d.staff_count, 10) || 0;
-      if (!f("name") || !f("pref") || !f("contact")) return ng("店名・都道府県・お店の連絡先は必須です。");
-      if (n < 1 || n > MAX_STAFF) return ng(`人数は1〜${MAX_STAFF}人で入力してください。`);
+      if (!f("name") || !f("pref")) return ng("書店名と都道府県は必須です。");
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(f("email"))) return ng("投票券のお知らせを送るメールアドレスを正しく入力してください。");
+      if (f("email") !== f("email2")) return ng("確認用のメールアドレスが一致しません。");
+      if (n < 1 || n > MAX_STAFF) return ng(`発行枚数は1〜${MAX_STAFF}枚で入力してください。`);
       if (!d.agree) return ng("「IDは従業員1人に1枚配る」への同意が必要です。");
-      db.stores.push({id: ++db.seq, name: f("name").slice(0, 80), branch: f("branch").slice(0, 80), pref: f("pref"), contact: f("contact").slice(0, 120), staff_count: n, status: "pending", created_at: nowStr()});
-      save(); return ok({});
+      const s = {id: ++db.seq, name: f("name").slice(0, 80), branch: f("branch").slice(0, 80), pref: f("pref"), contact: f("contact").slice(0, 40), email: f("email").slice(0, 120), staff_count: n, status: "pending", created_at: nowStr(), view_token: null};
+      db.stores.push(s);
+      const auto = n <= (db.settings.auto_max || 0);
+      if (auto) approveStore(s, n);
+      const mail = sendMail(s, auto ? "issued" : "received");
+      save(); return ok({auto, mail_status: mail.status, mail_preview: mail});
     }
     if (path === "/api/admin/login") {
       if (tooMany()) return ng("しばらく時間をおいてください", 429);
@@ -286,7 +325,17 @@
     if (p === "/api/admin/approve") {
       const s = db.stores.find(s => s.id === +d.id); if (!s) return ng("店舗がありません", 404);
       const n = +(d.count || s.staff_count); if (!(n >= 1 && n <= MAX_STAFF)) return ng("発行枚数が正しくありません");
-      s.status = "approved"; s.view_token = s.view_token || token(); return ok({issued: issue(s.id, n).length});
+      if (s.status === "approved") return ng("この店舗はもう承認済みです");
+      const made = approveStore(s, n), mail = s.email ? sendMail(s, "issued") : {status: "none"};
+      return ok({issued: made.length, mail_status: mail.status});
+    }
+    if (p === "/api/admin/resend") {
+      const s = db.stores.find(s => s.id === +d.id); if (!s || !s.email) return ng("メールアドレスが登録されていません");
+      return ok({mail_status: sendMail(s, s.status === "approved" ? "issued" : "received").status});
+    }
+    if (p === "/api/admin/auto") {
+      const m = parseInt(d.auto_max, 10); if (!(m >= 0 && m <= MAX_STAFF)) return ng(`0〜${MAX_STAFF}で入力してください`);
+      db.settings.auto_max = m; return ok({});
     }
     if (p === "/api/admin/add-ids") {
       const s = db.stores.find(s => s.id === +d.id && s.status === "approved"); if (!s) return ng("承認済みの店舗だけ追加発行できます");
@@ -312,7 +361,7 @@
       const re = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})?$/, start = String(d.start || ""), end = String(d.end || "");
       if (!re.test(start) || !re.test(end)) return ng("日時の形が正しくありません");
       if (start && end && start >= end) return ng("締切は開始より後にしてください");
-      db.settings = {paused: !!d.paused, start, end}; return ok({});
+      db.settings = {...db.settings, paused: !!d.paused, start, end}; return ok({});
     }
     return ng("not found", 404);
   }
@@ -332,12 +381,12 @@
   function seed() {
     const today = new Date(); today.setHours(0, 0, 0, 0);
     const start = new Date(today.getTime() - 7 * 86400000), end = new Date(today.getTime() + 21 * 86400000 + (23 * 60 + 59) * 60000);
-    db = {seq: 0, stores: [], ballots: [], items: [], merges: {}, dismissed: [], settings: {paused: false, start: isoMin(start), end: isoMin(end)}};
-    const add = (name, branch, pref, contact, n, status) => { const s = {id: ++db.seq, name, branch, pref, contact, staff_count: n, status, created_at: nowStr(), view_token: status === "approved" ? token() : null}; db.stores.push(s); return s.id; };
-    const sids = [add("ひかり書店", "駅前店", "東京都", "03-0000-0001（店舗代表）", 8, "approved"),
-      add("ブックス青葉", "本店", "宮城県", "aoba-shop@example.com", 12, "approved"),
-      add("さくら堂書店", "天神店", "福岡県", "092-000-0003（店舗代表）", 10, "approved")];
-    add("みなと書房", "", "神奈川県", "045-000-0004（店舗代表）", 5, "pending");
+    db = {seq: 0, stores: [], ballots: [], items: [], merges: {}, dismissed: [], outbox: [], settings: {paused: false, start: isoMin(start), end: isoMin(end), auto_max: 30}};
+    const add = (name, branch, pref, contact, email, n, status) => { const s = {id: ++db.seq, name, branch, pref, contact, email, staff_count: n, status, created_at: nowStr(), view_token: status === "approved" ? token() : null}; db.stores.push(s); return s.id; };
+    const sids = [add("ひかり書店", "駅前店", "東京都", "03-0000-0001", "hikari-ekimae@example.com", 8, "approved"),
+      add("ブックス青葉", "本店", "宮城県", "", "aoba-shop@example.com", 12, "approved"),
+      add("さくら堂書店", "天神店", "福岡県", "092-000-0003", "sakuradou-tenjin@example.com", 10, "approved")];
+    add("みなと書房", "", "神奈川県", "045-000-0004", "minato-shobo@example.com", 40, "pending");
     const codes = {}; sids.forEach((id, i) => codes[id] = issue(id, [8, 12, 10][i]));
     const pk = pickDemoBooks(), P = i => pk[i - 1];
     const B = i => [P(i).book_id, null, null];
@@ -356,6 +405,7 @@
       b.used_at = fmtDate(new Date(si === 2 && i < 6 ? base + 30 * 3600000 + i * 60000 : base + (i * 7 + sid) * 3600000));
       v.forEach(([bid, t, a], pos) => { if (bid) { t = bookById[bid].title; a = bookById[bid].author; } db.items.push({code, position: pos + 1, book_id: bid, title: t, author: a}); });
     }));
+    for (const st of db.stores) sendMail(st, st.status === "approved" ? "issued" : "received");
     save();
   }
 

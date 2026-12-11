@@ -13,7 +13,7 @@
 <body class="admin">
 <div style="background:#fff4d6;color:#5c3d00;font-size:13px;padding:8px 16px;line-height:1.6;border-bottom:1px solid #f0d58a">
 <b>テスト版です。</b>入力した内容はお使いの端末のブラウザの中だけに保存され、ほかの人とは共有されません。本は実在の本の一覧ですが、票と書店はすべて架空のお試しデータです。
-<span style="white-space:nowrap">｜ <a href="index.html">投票ページ</a> ｜ <a href="store.html">店舗申請</a> ｜ <a href="admin.html">管理ページ</a></span>
+<span style="white-space:nowrap">｜ <a href="index.html">投票ページ</a> ｜ <a href="store.html">お店の申し込み</a> ｜ <a href="admin.html">管理ページ</a></span>
 </div>
 
 <main id="login" style="max-width:420px;margin:80px auto;padding:0 16px">
@@ -34,6 +34,7 @@
     <button data-v="results"><span class="ico">≡</span>集計結果</button>
     <button data-v="merge"><span class="ico">⇄</span>名寄せ<span class="badge hidden" id="bMerge"></span></button>
     <button data-v="check"><span class="ico">!</span>不正チェック<span class="badge hidden" id="bFlag"></span></button>
+    <button data-v="mail"><span class="ico">✉</span>送信メール</button>
     <button data-v="settings"><span class="ico">⚙</span>設定</button>
   </nav>
 
@@ -91,6 +92,12 @@
       <div class="card"><h2>まとめた記録（取り消しできます）</h2><div id="merges"></div></div>
     </section>
 
+    <!-- 送信メール -->
+    <section id="v-mail" class="hidden">
+      <h1>送信メール</h1>
+      <div class="card"><p class="muted" id="mailNote"></p><div class="mails" id="mailList"></div></div>
+    </section>
+
     <!-- 不正チェック -->
     <section id="v-check" class="hidden">
       <h1>不正チェック</h1>
@@ -111,6 +118,9 @@
         <label class="row" style="font-weight:600;margin-top:14px"><input type="checkbox" id="paused"> 受付を一時停止する（期間中でも止めたいとき）</label>
         <div class="msg info" id="pNow"></div>
         <button id="pSave">受付期間を保存</button>
+        <h2 style="margin-top:18px">お店の申し込みの自動発行</h2>
+        <p class="muted">申し込みの枚数がこの数以下なら、事務局の承認を待たずにその場でIDを発行し、お店にメールを送ります。これより多い申し込みは「申請中」になり、承認したときにメールが送られます。0にすると、すべて承認してから発行します。</p>
+        <div class="row" style="align-items:center;flex-wrap:nowrap"><input id="autoMax" type="number" min="0" max="200" style="max-width:120px"><span>枚以下は自動で発行</span><button id="aSave">保存</button></div>
         <h2 style="margin-top:18px">数え方</h2><p id="countRule"></p>
         <p class="muted">冊数や点数の変更は、試作版ではプログラムの設定で切り替えます（README参照）。</p>
         <h2 style="margin-top:18px">テスト用データ</h2><p class="muted">この端末に保存された内容を消して、最初のお試しデータに戻します。</p><button class="danger" onclick="demoReset()">お試しデータに戻す</button>
@@ -151,7 +161,7 @@ function fake(t) { let h = 0; for (const c of String(t)) h = (h * 31 + c.charCod
 function cover(u, t) { return u ? `<img class="cv" src="${esc(u)}" alt="" loading="lazy" onerror="this.outerHTML=fake(this.dataset.t)" data-t="${esc(t)}">` : t ? fake(t) : ""; }
 
 // ---------- 画面切り替え（1ページの中で切り替える） ----------
-const views = {dash: loadDash, stores: loadStores, results: loadResults, merge: loadMerge, check: loadCheck, settings: loadSettings};
+const views = {dash: loadDash, stores: loadStores, results: loadResults, merge: loadMerge, check: loadCheck, mail: loadMail, settings: loadSettings};
 let view = "dash";
 function go(v, after) {
   view = v;
@@ -230,16 +240,16 @@ async function openStore(id) {
   const s = d.store, b = d.ballots, live = b.filter(x => x.status !== "void");
   const used = b.filter(x => x.status === "used").length, unused = b.filter(x => x.status === "unused").length, voids = b.length - live.length;
   let h = `<div class="row" style="justify-content:space-between"><h2 style="margin:0">${esc(s.name)} ${esc(s.branch)}</h2><span class="chip ${s.status}">${ST[s.status]}</span></div>
-    <p class="muted" style="margin:4px 0">${esc(s.pref)}／${esc(s.contact)}<br>申請日 ${esc(s.created_at)}／申請人数 ${s.staff_count}人</p>`;
+    <p class="muted" style="margin:4px 0">${esc(s.pref)}${s.contact ? "／" + esc(s.contact) : ""}<br>✉ ${esc(s.email || "（メールアドレスなし）")}<br>申し込み ${esc(s.created_at)}／希望枚数 ${s.staff_count}枚</p>`;
   if (d.flags.length) h += `<div class="msg err">${d.flags.map(esc).join("<br>")}</div>`;
   if (s.status === "pending") {
-    h += `<div class="msg info">申請中です。承認すると人数分の投票IDを発行します。</div>
+    h += `<div class="msg info">申請中です。承認すると投票IDを発行し、お店のメールアドレスへ「お店専用ページ」の案内が自動で届きます。</div>
       <div class="row"><button data-act="approve">承認してIDを発行</button><button class="danger" data-act="reject">見送り</button></div>`;
   } else if (s.status === "approved") {
     h += `<div class="mini"><div><b>${live.length}</b>発行中</div><div><b>${used}</b>投票済み</div><div><b>${unused}</b>未使用</div><div><b>${voids}</b>無効</div></div>
       <div class="row" style="margin-bottom:12px"><a href="print.html?store=${s.id}" target="_blank"><button class="ghost small">投票券を印刷</button></a>
-      <button class="ghost small" data-act="add">IDを追加発行</button></div>
-      ${s.view_token ? `<div class="msg info" style="font-size:13px"><b>お店に送る「使用状況ページ」</b><br>配った枚数と使われた枚数だけが見えるページです（どのIDが使われたかは出ません）。お店の連絡先へ送ってください。
+      <button class="ghost small" data-act="add">IDを追加発行</button>${s.email ? `<button class="ghost small" data-act="resend">案内メールを再送</button>` : ""}</div>
+      ${s.view_token ? `<div class="msg info" style="font-size:13px"><b>お店専用ページ</b>（承認時にメールで自動送信済み）<br>投票券の印刷と、配った枚数・使われた枚数が見えるページです（どのIDが使われたかは出ません）。
         <div class="row" style="margin-top:6px;flex-wrap:nowrap"><input type="text" readonly value="${esc(new URL("status.html?t=" + s.view_token, location.href).href)}" style="font-size:12px;padding:6px" id="stUrl">
         <button class="small" data-act="copy">コピー</button><a href="${esc(new URL("status.html?t=" + s.view_token, location.href).href)}" target="_blank"><button class="ghost small">開く</button></a></div></div>` : ""}
       <h2 style="font-size:15px">発行したID</h2><p class="muted" style="margin-top:0">なくした・渡し間違えたIDは「無効にして再発行」で差し替えられます（未使用のものだけ）。</p>
@@ -254,8 +264,11 @@ $("detail").addEventListener("click", async e => {
   if (t.dataset.act === "copy") { $("stUrl").select(); navigator.clipboard.writeText($("stUrl").value).then(() => toast("コピーしました")); return; }
   if (t.dataset.act === "approve") {
     const n = await ask("承認してIDを発行", "発行する枚数を確認してください。", "発行する", +$("detail").dataset.n); if (!n) return;
-    const r = await api("/api/admin/approve", {id, count: n}); toast(r.ok ? `${r.issued}枚のIDを発行しました` : r.error);
+    const r = await api("/api/admin/approve", {id, count: n}); toast(r.ok ? `${r.issued}枚のIDを発行し、お店にメールを送りました` : r.error);
     if (r.ok && $("sf").value === "pending") $("sf").value = "";
+  } else if (t.dataset.act === "resend") {
+    if (!await ask("案内メールを再送", "お店専用ページの案内メールを、もう一度お店に送ります。", "再送する")) return;
+    const r = await api("/api/admin/resend", {id}); toast(r.ok ? "再送しました" : r.error);
   } else if (t.dataset.act === "reject") {
     if (!await ask("見送り", "この申請を見送りにしますか？", "見送りにする")) return;
     await api("/api/admin/reject", {id}); toast("見送りにしました");
@@ -319,10 +332,21 @@ $("checkTbl").addEventListener("click", e => { const tr = e.target.closest("tr[d
 async function loadSettings() {
   const r = await api("/api/admin/results"); const s = await api("/api/admin/stores"); if (!s.stores) return;
   const v = s.vote;
-  $("pStart").value = v.start; $("pEnd").value = v.end; $("paused").checked = v.paused;
+  $("pStart").value = v.start; $("pEnd").value = v.end; $("paused").checked = v.paused; $("autoMax").value = s.auto_max;
   $("pNow").textContent = "いまの状態：" + stateText(v);
   $("countRule").textContent = r.points.every(p => p === 1) ? `1人${r.points.length}冊まで・5冊とも1票ずつ` : `1人${r.points.length}冊まで・順位で点数（${r.points.join("・")}）`;
 }
+// ---------- 送信メール ----------
+const MS = {sent: ["送信済み", "approved"], saved: ["控えのみ", "pending"], error: ["送信失敗", "rejected"]};
+async function loadMail() {
+  const r = await api("/api/admin/outbox"); if (!r.mails) return;
+  $("mailNote").textContent = (r.smtp ? "お店へのメールは自動で送信されます。" : "いまはメールの送信設定がないため、実際には送らず控えだけを残しています（本番ではメール送信の設定を入れます）。")
+    + "件名を押すと本文が開きます。";
+  $("mailList").innerHTML = r.mails.length ? r.mails.map(m => `<details class="m"><summary><span class="chip ${MS[m.status][1]}">${MS[m.status][0]}</span>
+      <b>${esc(m.subject)}</b><span class="muted">${esc((m.name || "") + " " + (m.branch || ""))}／${esc(m.to_addr)}／${esc(m.created_at.slice(5, 16))}</span></summary>
+      ${m.note ? `<p class="muted">${esc(m.note)}</p>` : ""}<div class="mailbody">${esc(m.body)}</div></details>`).join("") : '<p class="muted">まだ送ったメールはありません。</p>';
+}
+$("aSave").onclick = async () => { const r = await api("/api/admin/auto", {auto_max: +$("autoMax").value}); toast(r.ok ? "保存しました" : r.error); };
 $("pSave").onclick = async () => {
   const r = await api("/api/admin/settings", {start: $("pStart").value, end: $("pEnd").value, paused: $("paused").checked});
   toast(r.ok ? "保存しました" : r.error); loadSettings();

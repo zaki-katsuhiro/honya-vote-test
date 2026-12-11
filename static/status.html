@@ -4,13 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
-<title>本屋大賞 投票券の使用状況（試作）</title>
+<title>本屋大賞 お店専用ページ（試作）</title>
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
 <header>
-  <h1>本屋大賞 投票券の使用状況</h1>
-  <p>お店にお配りした投票券のうち、何枚が投票に使われたかを確認できるページです。</p>
+  <h1>本屋大賞 お店専用ページ</h1>
+  <p>投票券の印刷と、何枚が投票に使われたかの確認ができます。このページのアドレスは、お店の方だけで管理してください。</p>
 </header>
 <main>
   <div id="m"></div>
@@ -26,7 +26,7 @@
     <div class="bar" style="height:18px;margin-top:6px"><i id="bar"></i></div>
     <div class="msg info" id="period" style="margin-top:18px"></div>
     <p class="muted">誰が投票したかが分からないように、このページでは枚数だけをお知らせしています（どの投票券が使われたかは表示しません）。</p>
-    <button class="ghost" onclick="load()">最新の状態にする</button>
+    <div class="row"><a id="printLink" target="_blank"><button>投票券を印刷する</button></a><button class="ghost" onclick="load()">最新の状態にする</button></div>
   </section>
 </main>
 <script>
@@ -38,6 +38,7 @@ async function load() {
   const r = await (await fetch("/api/store-status?t=" + encodeURIComponent(t))).json();
   if (!r.ok) { $("m").innerHTML = '<div class="msg err"></div>'; $("m").firstChild.textContent = r.error; return; }
   $("box").classList.remove("hidden");
+  $("printLink").href = "/print.html?t=" + encodeURIComponent(t);
   $("store").textContent = r.store;
   $("when").textContent = "表示した時刻：" + jdate(r.vote.now);
   $("issued").innerHTML = r.issued + "<small>枚</small>";
