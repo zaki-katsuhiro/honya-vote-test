@@ -63,7 +63,7 @@
           </div>
           <div id="storesTbl"></div>
         </div>
-        <div class="card detail" id="detail"><p class="muted">左の一覧から書店を選ぶと、発行したIDと投票のようすがここに出ます。</p></div>
+        <div class="card detail" id="detail"><p class="muted">一覧から書店を選ぶと、発行したIDと投票のようすがここに出ます。</p></div>
       </div>
     </section>
 
@@ -94,8 +94,15 @@
     <section id="v-settings" class="hidden">
       <h1>設定</h1>
       <div class="card">
-        <label class="row" style="font-weight:600"><input type="checkbox" id="open"> 投票を受け付ける</label>
-        <p class="muted">外すと、書店員さんがIDを入れても「受付期間外」と表示されます。</p>
+        <h2>受付期間</h2>
+        <p class="muted">開始から締切まで、自動で受付が開いて閉じます。空欄にすると、その側は制限なしになります。</p>
+        <div class="row" style="align-items:flex-end">
+          <div style="flex:1;min-width:220px"><label for="pStart">受付開始</label><input id="pStart" type="datetime-local"></div>
+          <div style="flex:1;min-width:220px"><label for="pEnd">締切</label><input id="pEnd" type="datetime-local"></div>
+        </div>
+        <label class="row" style="font-weight:600;margin-top:14px"><input type="checkbox" id="paused"> 受付を一時停止する（期間中でも止めたいとき）</label>
+        <div class="msg info" id="pNow"></div>
+        <button id="pSave">受付期間を保存</button>
         <h2 style="margin-top:18px">数え方</h2><p id="countRule"></p>
         <p class="muted">冊数や点数の変更は、試作版ではプログラムの設定で切り替えます（README参照）。</p>
       </div>
@@ -123,6 +130,16 @@ function ask(title, body, okText = "実行する", input = null) {
   });
 }
 const ST = {pending: "申請中", approved: "承認済み", rejected: "見送り"};
+const WD = "日月火水木金土";
+const jdate = v => { const d = new Date(v); return `${d.getMonth() + 1}/${d.getDate()}（${WD[d.getDay()]}）${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`; };
+function stateText(v) {
+  const p = `${v.start ? jdate(v.start) : "制限なし"} 〜 ${v.end ? jdate(v.end) : "制限なし"}`;
+  return {open: "● 投票を受け付けています", before: "○ 受付開始前です", closed: "○ 締め切りました", paused: "○ 一時停止しています"}[v.state] + "　受付期間：" + p;
+}
+const HUES = [212, 4, 145, 32, 268, 190, 340, 95];
+function fake(t) { let h = 0; for (const c of String(t)) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return `<span class="cv none" style="--h:${HUES[h % HUES.length]}"><i>${esc(String(t).split(/[:：]/)[0].slice(0, 14))}</i></span>`; }
+function cover(u, t) { return u ? `<img class="cv" src="${esc(u)}" alt="" loading="lazy" onerror="this.outerHTML=fake(this.dataset.t)" data-t="${esc(t)}">` : t ? fake(t) : ""; }
 
 // ---------- 画面切り替え（1ページの中で切り替える） ----------
 const views = {dash: loadDash, stores: loadStores, results: loadResults, merge: loadMerge, check: loadCheck, settings: loadSettings};
@@ -155,7 +172,7 @@ async function loadDash() {
   const d = await api("/api/admin/dashboard"); if (!d.totals) return;
   badges(d);
   const t = d.totals;
-  $("dState").textContent = t.open ? "● 投票を受け付けています" : "○ 投票の受付を止めています";
+  $("dState").textContent = stateText(t.vote);
   const k = (l, v, u, cls = "") => `<div class="kpi ${cls}"><div class="l">${l}</div><div class="v">${v}<small>${u}</small></div></div>`;
   $("kpis").innerHTML = k("参加店舗", t.stores, "店") + k("申請待ち", t.pending, "店") + k("発行したID", t.issued, "枚") + k("投票済み", t.used, "票", "blue") + k("投票率", t.rate, "%", "blue");
   $("rateTxt").textContent = `発行 ${t.issued} 枚のうち ${t.used} 票が投票済み（無効にしたID ${t.void} 枚は除く）`;
@@ -169,7 +186,7 @@ async function loadDash() {
   const todo = (label, n, v, after) => `<a data-go="${v}" data-after="${after || ""}">${label}<span class="n ${n ? "" : "zero"}">${n ? n + "件" : "なし"}</span></a>`;
   $("todo").innerHTML = todo("申請待ちの店舗を承認する", d.pending.length, "stores", "pending") + todo("同じ本かもしれない組み合わせを確認する", d.suggestions, "merge")
     + todo("気になる点がある店舗を確認する", d.flagged.length, "check");
-  $("top5").innerHTML = d.top.length ? `<table>${d.top.map(x => `<tr><td class="num" style="width:30px"><b>${x.rank}</b></td><td>${esc(x.title)}<br><span class="muted">${esc(x.author)}</span></td><td class="num">${x.points}点</td></tr>`).join("")}</table>` : `<p class="muted">まだありません。</p>`;
+  $("top5").innerHTML = d.top.length ? `<table>${d.top.map(x => `<tr><td class="num" style="width:30px"><b>${x.rank}</b></td><td style="width:40px">${cover(x.cover, x.from_catalog ? x.title : "")}</td><td>${esc(x.title)}<br><span class="muted">${esc(x.author)}</span></td><td class="num">${x.points}点</td></tr>`).join("")}</table>` : `<p class="muted">まだありません。</p>`;
 }
 $("todo").addEventListener("click", e => {
   const a = e.target.closest("a[data-go]"); if (!a) return;
@@ -197,7 +214,7 @@ function renderStores() {
     + `</table>` + (list.length ? "" : `<p class="muted">該当する店舗はありません。</p>`);
 }
 $("sq").oninput = renderStores; $("sf").onchange = renderStores;
-$("storesTbl").addEventListener("click", e => { const tr = e.target.closest("tr[data-id]"); if (tr) { selected = +tr.dataset.id; renderStores(); openStore(selected); } });
+$("storesTbl").addEventListener("click", e => { const tr = e.target.closest("tr[data-id]"); if (tr) { selected = +tr.dataset.id; renderStores(); openStore(selected).then(() => { if (innerWidth <= 1250) $("detail").scrollIntoView({behavior: "smooth"}); }); } });
 
 async function openStore(id) {
   const d = await api("/api/admin/store?id=" + id); if (!d.store) return;
@@ -213,6 +230,9 @@ async function openStore(id) {
     h += `<div class="mini"><div><b>${live.length}</b>発行中</div><div><b>${used}</b>投票済み</div><div><b>${unused}</b>未使用</div><div><b>${voids}</b>無効</div></div>
       <div class="row" style="margin-bottom:12px"><a href="/print.html?store=${s.id}" target="_blank"><button class="ghost small">投票券を印刷</button></a>
       <button class="ghost small" data-act="add">IDを追加発行</button></div>
+      ${s.view_token ? `<div class="msg info" style="font-size:13px"><b>お店に送る「使用状況ページ」</b><br>配った枚数と使われた枚数だけが見えるページです（どのIDが使われたかは出ません）。お店の連絡先へ送ってください。
+        <div class="row" style="margin-top:6px;flex-wrap:nowrap"><input type="text" readonly value="${esc(new URL("status.html?t=" + s.view_token, location.href).href)}" style="font-size:12px;padding:6px" id="stUrl">
+        <button class="small" data-act="copy">コピー</button><a href="${esc(new URL("status.html?t=" + s.view_token, location.href).href)}" target="_blank"><button class="ghost small">開く</button></a></div></div>` : ""}
       <h2 style="font-size:15px">発行したID</h2><p class="muted" style="margin-top:0">なくした・渡し間違えたIDは「無効にして再発行」で差し替えられます（未使用のものだけ）。</p>
       <div class="ids">${b.map(x => `<div class="idc ${x.status}"><span class="code">${esc(x.code)}</span>
         ${x.status === "used" ? `投票済み ${esc(x.used_at.slice(5, 16))}` : x.status === "void" ? "無効" : `未使用<br><button class="danger small" data-void="${esc(x.code)}">無効にして再発行</button>`}</div>`).join("")}</div>`;
@@ -222,6 +242,7 @@ async function openStore(id) {
 }
 $("detail").addEventListener("click", async e => {
   const t = e.target, id = +$("detail").dataset.id;
+  if (t.dataset.act === "copy") { $("stUrl").select(); navigator.clipboard.writeText($("stUrl").value).then(() => toast("コピーしました")); return; }
   if (t.dataset.act === "approve") {
     const n = await ask("承認してIDを発行", "発行する枚数を確認してください。", "発行する", +$("detail").dataset.n); if (!n) return;
     const r = await api("/api/admin/approve", {id, count: n}); toast(r.ok ? `${r.issued}枚のIDを発行しました` : r.error);
@@ -245,7 +266,7 @@ async function loadResults() {
   const rank = r.points.every(p => p === 1) ? "5冊とも1票ずつ" : "順位で点数：" + r.points.join("・");
   $("sum").textContent = `投票済み ${r.ballots_used} 票 ／ 発行ID ${r.ballots_issued} 枚（投票率 ${r.ballots_issued ? Math.round(r.ballots_used / r.ballots_issued * 100) : 0}%）　数え方：${rank}`;
   $("resultsTbl").innerHTML = `<table><tr><th class="num">順位</th><th>書名</th><th>著者</th><th class="num">点数</th><th class="num">票数</th><th class="num">店舗数</th><th>実際に書かれた表記</th></tr>` +
-    r.results.map(x => `<tr><td class="num">${x.rank}</td><td>${esc(x.title)}${x.from_catalog ? "" : '<span class="tag">手入力のみ</span>'}</td><td>${esc(x.author)}</td>
+    r.results.map(x => `<tr><td class="num">${x.rank}</td><td><div class="row" style="flex-wrap:nowrap;align-items:flex-start">${cover(x.cover, x.from_catalog ? x.title : "")}<span>${esc(x.title)}${x.from_catalog ? "" : '<span class="tag">手入力のみ</span>'}</span></div></td><td>${esc(x.author)}</td>
       <td class="num">${x.points}</td><td class="num">${x.votes}</td><td class="num">${x.stores}</td>
       <td class="muted">${x.variants.length > 1 ? x.variants.map(v => `${esc(v.title)}（${esc(v.author || "著者なし")}）×${v.count}`).join("<br>") : ""}</td></tr>`).join("") + `</table>`;
 }
@@ -288,10 +309,15 @@ $("checkTbl").addEventListener("click", e => { const tr = e.target.closest("tr[d
 // ---------- 設定 ----------
 async function loadSettings() {
   const r = await api("/api/admin/results"); const s = await api("/api/admin/stores"); if (!s.stores) return;
-  $("open").checked = s.open;
+  const v = s.vote;
+  $("pStart").value = v.start; $("pEnd").value = v.end; $("paused").checked = v.paused;
+  $("pNow").textContent = "いまの状態：" + stateText(v);
   $("countRule").textContent = r.points.every(p => p === 1) ? `1人${r.points.length}冊まで・5冊とも1票ずつ` : `1人${r.points.length}冊まで・順位で点数（${r.points.join("・")}）`;
 }
-$("open").onchange = async () => { await api("/api/admin/settings", {open: $("open").checked}); toast($("open").checked ? "受付を始めました" : "受付を止めました"); };
+$("pSave").onclick = async () => {
+  const r = await api("/api/admin/settings", {start: $("pStart").value, end: $("pEnd").value, paused: $("paused").checked});
+  toast(r.ok ? "保存しました" : r.error); loadSettings();
+};
 </script>
 </body>
 </html>

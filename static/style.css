@@ -127,3 +127,18 @@ tr.sel td { background: #dce9ff !important; }
   .steps span { padding: 6px 2px; }
 }
 .vhero .t .nw { display: inline-block; white-space: nowrap; }
+/* 表紙・受付期間 */
+.results div.hit { display: flex; gap: 10px; align-items: flex-start; }
+.cv { width: 42px; height: 60px; object-fit: cover; border-radius: 3px; flex: none; box-shadow: 0 1px 3px rgba(0,0,0,.2); background: #fff; }
+.cv.none { display: inline-flex; align-items: center; justify-content: center; overflow: hidden; background: linear-gradient(160deg, hsl(var(--h, 212) 55% 62%), hsl(var(--h, 212) 50% 42%)); border-left: 3px solid hsl(var(--h, 212) 45% 30%); }
+.cv.none i { font-style: normal; color: #fff; font-size: 8px; line-height: 1.15; font-weight: 700; writing-mode: vertical-rl; max-height: 92%; overflow: hidden; letter-spacing: 0; }
+.picked li .cv { width: 34px; height: 48px; }
+.period { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline; background: #fff; border: 2px solid var(--blue); border-radius: 12px; padding: 10px 16px; margin-bottom: 14px; }
+.period b { color: var(--blue); font-size: 18px; }
+.period span { color: var(--sub); font-size: 13px; }
+.period.closed { border-color: #c3cbd8; }
+.period.closed b { color: var(--sub); }
+.split > * { min-width: 0; }
+#storesTbl td, #storesTbl th { white-space: nowrap; }
+.detail button { white-space: nowrap; }
+@media (max-width: 1250px) { .split { grid-template-columns: 1fr; } .detail { position: static; max-height: none; } }

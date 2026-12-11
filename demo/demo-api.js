@@ -4,11 +4,12 @@
  */
 (function () {
   "use strict";
-  const KEY = "honyaVoteDemo_v1", ADMIN_KEY = "honyaVoteDemoAdmin";
+  const KEY = "honyaVoteDemo_v2", ADMIN_KEY = "honyaVoteDemoAdmin";
   const MAX_BOOKS = 5, POINTS = [1, 1, 1, 1, 1], MAX_STAFF = 200, DEMO_PW = "demo";
   const ALPHA = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  const BOOKS = window.__BOOKS__ || [];
+  const BOOKS = window.__BOOKS__ || [], BOOK_INFO = window.__BOOK_INFO__ || {real: false, period: null};
   const bookById = Object.fromEntries(BOOKS.map(b => [b.book_id, b]));
+  const pub = b => ({book_id: b.book_id, title: b.title, author: b.author, publisher: b.publisher || "", pubdate: b.pubdate || "", series: b.series || "", edition: b.edition || "", cover: b.cover || ""});
   let db = null, fails = [];
 
   // ---------- 保存 ----------
@@ -43,6 +44,29 @@
     s = s.replace(/[ァ-ヶ]/g, c => String.fromCharCode(c.charCodeAt(0) - 0x60));
     return s.replace(PUNCT, "");
   }
+  for (const b of BOOKS) {
+    if (b.title_yomi === undefined) { const y = b.yomi || "", i = y.indexOf(" "); b.title_yomi = i < 0 ? y : y.slice(0, i); b.author_yomi = i < 0 ? "" : y.slice(i + 1); }
+    b._t = norm(b.title) + "\t" + norm(b.title_yomi); b._a = norm(b.author) + "\t" + norm(b.author_yomi) + "\t" + norm(b.series);
+  }
+  function searchBooks(q) {
+    const kw = norm(q); if (!kw) return [];
+    const hits = [];
+    for (const b of BOOKS) {
+      let r; if (b._t.includes(kw)) r = b._t.startsWith(kw) ? 0 : 1; else if (b._a.includes(kw)) r = 2; else continue;
+      hits.push([r, b]);
+    }
+    hits.sort((x, y) => x[0] - y[0] || (y[1].pubdate || "").localeCompare(x[1].pubdate || ""));
+    return hits.slice(0, 30).map(h => pub(h[1]));
+  }
+  // 受付期間
+  const isoMin = d => fmtDate(d).replace(" ", "T").slice(0, 16);
+  function voteState() {
+    const st = db.settings, now = isoMin(new Date());
+    const state = st.paused ? "paused" : st.start && now < st.start ? "before" : st.end && now > st.end ? "closed" : "open";
+    return {state, open: state === "open", start: st.start || "", end: st.end || "", paused: !!st.paused, now: fmtDate(new Date()).replace(" ", "T")};
+  }
+  const closedMsg = v => v.state === "before" ? `投票の受付はまだ始まっていません（${v.start.replace("T", " ")}から）。` : v.state === "closed" ? "投票の受付は締め切りました。" : "現在、投票の受付を一時停止しています。";
+  const token = () => { const a = new Uint8Array(12); crypto.getRandomValues(a); return Array.from(a, x => x.toString(16).padStart(2, "0")).join(""); };
   const itemKey = (bid, t, a) => bid ? "b:" + bid : "t:" + norm(t) + "|" + norm(a);
   function resolve(k) { const seen = new Set(); while (db.merges[k] && !seen.has(k)) { seen.add(k); k = db.merges[k]; } return k; }
   // 似ている度（Pythonのdifflibと同じ考え方）
@@ -73,9 +97,9 @@
       const variants = Object.entries(g.labels).sort((x, y) => y[1] - x[1]).map(([lk, n]) => { const [t, a] = JSON.parse(lk); return {title: t, author: a, count: n}; });
       let title, author, fromCat = false, yomi = ["", ""];
       const b = g.key.startsWith("b:") && bookById[g.key.slice(2)];
-      if (b) { title = b.title; author = b.author; fromCat = true; const p = (b.yomi || "").split(" "); yomi = [p[0] || "", p.slice(1).join(" ")]; }
+      if (b) { title = b.title; author = b.author; fromCat = true; yomi = [b.title_yomi || "", b.author_yomi || ""]; }
       else { title = variants[0].title; author = variants[0].author; }
-      return {key: g.key, title, author, from_catalog: fromCat, yomi, points: g.points, votes: g.votes, stores: g.stores.size, variants, merged_from: g.raw.size};
+      return {key: g.key, title, author, from_catalog: fromCat, yomi, cover: b ? (b.cover || "") : "", points: g.points, votes: g.votes, stores: g.stores.size, variants, merged_from: g.raw.size};
     });
     out.sort((x, y) => y.points - x.points || y.votes - x.votes || (x.title < y.title ? -1 : 1));
     let rank = 0, prev = null;
@@ -142,7 +166,7 @@
   function dashboard() {
     const live = db.ballots.filter(b => !b.void_at), used = db.ballots.filter(b => b.used_at);
     const t = {stores: db.stores.filter(s => s.status === "approved").length, pending: db.stores.filter(s => s.status === "pending").length,
-      issued: live.length, used: used.length, void: db.ballots.length - live.length, open: db.settings.open};
+      issued: live.length, used: used.length, void: db.ballots.length - live.length, open: voteState().open, vote: voteState()};
     t.rate = t.issued ? Math.round(t.used / t.issued * 100) : 0;
     const dc = {}; for (const b of used) { const d = b.used_at.slice(0, 10); dc[d] = (dc[d] || 0) + 1; }
     const daily = Object.keys(dc).sort().map(day => ({day, n: dc[day]}));
@@ -176,10 +200,14 @@
 
   function route(method, path, q, d) {
     if (method === "GET") {
-      if (path === "/api/status") return {status: 200, body: {open: db.settings.open, max_books: MAX_BOOKS}};
-      if (path === "/api/books") {
-        const kw = norm(q.q); if (!kw) return {status: 200, body: {books: []}};
-        return {status: 200, body: {books: BOOKS.filter(b => [b.title, b.author, b.yomi].some(x => norm(x).includes(kw))).sort((a, b) => a.title < b.title ? -1 : 1).slice(0, 20)}};
+      if (path === "/api/status") return {status: 200, body: {...voteState(), max_books: MAX_BOOKS, books: BOOK_INFO, total_books: BOOKS.length}};
+      if (path === "/api/books") return {status: 200, body: {books: searchBooks(q.q)}};
+      if (path === "/api/store-status") {
+        if (tooMany()) return ng("しばらく時間をおいてください", 429);
+        const s = q.t && db.stores.find(s => s.view_token === q.t && s.status === "approved");
+        if (!s) { fails.push(Date.now()); return ng("このページは見つかりません。届いたURLをもう一度ご確認ください。", 404); }
+        const issued = db.ballots.filter(b => b.store_id === s.id && !b.void_at).length, used = db.ballots.filter(b => b.store_id === s.id && b.used_at).length;
+        return ok({store: storeName(s), issued, used, unused: issued - used, rate: issued ? Math.round(used / issued * 100) : 0, vote: voteState()});
       }
       if (!path.startsWith("/api/admin/")) return ng("not found", 404);
       if (!isAdmin()) return ng("ログインしてください", 401);
@@ -188,7 +216,7 @@
           issued: db.ballots.filter(b => b.store_id === s.id && !b.void_at).length,
           used: db.ballots.filter(b => b.store_id === s.id && b.used_at).length}))
           .sort((a, b) => (a.status === "approved") - (b.status === "approved") || b.id - a.id);
-        return {status: 200, body: {stores, open: db.settings.open}};
+        return {status: 200, body: {stores, open: voteState().open, vote: voteState()}};
       }
       if (path === "/api/admin/ballots") {
         const s = db.stores.find(s => s.id === +q.store_id); if (!s) return ng("店舗がありません", 404);
@@ -212,12 +240,12 @@
       if (!b) { fails.push(Date.now()); return ng("このIDは見つかりません。投票券の文字をもう一度ご確認ください。"); }
       if (b.void_at) return ng("このIDは無効になっています。お店の担当の方にご確認ください。");
       if (b.used_at) return ng("このIDはすでに投票に使われています。");
-      if (!db.settings.open) return ng("現在、投票の受付期間外です。");
+      if (!voteState().open) return ng(closedMsg(voteState()));
       return ok({code: fmtCode(code), store: storeName(db.stores.find(s => s.id === b.store_id))});
     }
     if (path === "/api/vote") {
       if (tooMany()) return ng("しばらく時間をおいてください", 429);
-      if (!db.settings.open) return ng("現在、投票の受付期間外です。");
+      if (!voteState().open) return ng(closedMsg(voteState()));
       const code = cleanCode(d.code), items = Array.isArray(d.items) ? d.items : [];
       if (items.length < 1 || items.length > MAX_BOOKS) return ng(`本は1冊以上${MAX_BOOKS}冊までで選んでください。`);
       const clean = [], keys = new Set();
@@ -258,7 +286,7 @@
     if (p === "/api/admin/approve") {
       const s = db.stores.find(s => s.id === +d.id); if (!s) return ng("店舗がありません", 404);
       const n = +(d.count || s.staff_count); if (!(n >= 1 && n <= MAX_STAFF)) return ng("発行枚数が正しくありません");
-      s.status = "approved"; return ok({issued: issue(s.id, n).length});
+      s.status = "approved"; s.view_token = s.view_token || token(); return ok({issued: issue(s.id, n).length});
     }
     if (p === "/api/admin/add-ids") {
       const s = db.stores.find(s => s.id === +d.id && s.status === "approved"); if (!s) return ng("承認済みの店舗だけ追加発行できます");
@@ -280,33 +308,54 @@
     }
     if (p === "/api/admin/unmerge") { delete db.merges[String(d.src)]; return ok({}); }
     if (p === "/api/admin/dismiss") { const k = [String(d.a), String(d.b)].sort().join("\t"); if (!db.dismissed.includes(k)) db.dismissed.push(k); return ok({}); }
-    if (p === "/api/admin/settings") { db.settings.open = !!d.open; return ok({}); }
+    if (p === "/api/admin/settings") {
+      const re = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})?$/, start = String(d.start || ""), end = String(d.end || "");
+      if (!re.test(start) || !re.test(end)) return ng("日時の形が正しくありません");
+      if (start && end && start >= end) return ng("締切は開始より後にしてください");
+      db.settings = {paused: !!d.paused, start, end}; return ok({});
+    }
     return ng("not found", 404);
   }
 
   // ---------- お試しデータ ----------
+  function pickDemoBooks(n = 24) {
+    const pool = BOOKS.filter(b => b.author && !b.edition && b.title.length <= 18 && b.title_yomi && b.author_yomi);
+    let good = pool.filter(b => b.cover); if (good.length < n) good = pool.length >= n ? pool : BOOKS;
+    const step = Math.max(1, Math.floor(good.length / (n * 2))), seen = new Set(), out = [];
+    for (const b of good.filter((_, i) => i % step === 0).concat(good)) {
+      if (!seen.has(b.title)) { seen.add(b.title); out.push(b); }
+      if (out.length === n) break;
+    }
+    return out;
+  }
+  const kana = s => String(s).replace(/[ァ-ヶ]/g, c => String.fromCharCode(c.charCodeAt(0) - 0x60)).replace(/・/g, " ");
   function seed() {
-    db = {seq: 0, stores: [], ballots: [], items: [], merges: {}, dismissed: [], settings: {open: true}};
-    const add = (name, branch, pref, contact, n, status) => { const s = {id: ++db.seq, name, branch, pref, contact, staff_count: n, status, created_at: nowStr()}; db.stores.push(s); return s.id; };
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    const start = new Date(today.getTime() - 7 * 86400000), end = new Date(today.getTime() + 21 * 86400000 + (23 * 60 + 59) * 60000);
+    db = {seq: 0, stores: [], ballots: [], items: [], merges: {}, dismissed: [], settings: {paused: false, start: isoMin(start), end: isoMin(end)}};
+    const add = (name, branch, pref, contact, n, status) => { const s = {id: ++db.seq, name, branch, pref, contact, staff_count: n, status, created_at: nowStr(), view_token: status === "approved" ? token() : null}; db.stores.push(s); return s.id; };
     const sids = [add("ひかり書店", "駅前店", "東京都", "03-0000-0001（店舗代表）", 8, "approved"),
       add("ブックス青葉", "本店", "宮城県", "aoba-shop@example.com", 12, "approved"),
       add("さくら堂書店", "天神店", "福岡県", "092-000-0003（店舗代表）", 10, "approved")];
     add("みなと書房", "", "神奈川県", "045-000-0004（店舗代表）", 5, "pending");
     const codes = {}; sids.forEach((id, i) => codes[id] = issue(id, [8, 12, 10][i]));
-    const B = i => ["S" + String(i).padStart(3, "0"), null, null], T = (t, a) => [null, t, a];
-    const plan = {
-      [sids[0]]: [[B(1), B(2), B(5), B(8), B(12)], [B(1), B(4), B(6), T("夜明けの図書室", "朝倉ひかり")], [T("燈台守のレシピ", "水森透"), B(9), B(15)],
-        [B(2), B(5), B(18), B(19), B(20)], [T("灯台守のレシピ", "みずもり とおる"), B(7), B(13)]],
-      [sids[1]]: [[B(5), B(1), B(11), B(17)], [B(3), B(14), B(16)], [B(2), B(1), T("ぎんが鉄道の修理工", "星川航"), B(21)], [B(23), B(22), B(24)],
-        [T("百年後の手紙", "古川　文"), B(6), B(10)], [T("ねこと暮らす探偵事務所", ""), B(12)]],
-      [sids[2]]: [...Array(6)].map(() => [B(24), B(22), B(21), B(20), B(19)]).concat([[B(1), B(2)]]),
-    };
+    const pk = pickDemoBooks(), P = i => pk[i - 1];
+    const B = i => [P(i).book_id, null, null];
+    const kanaAuthor = i => [null, P(i).title, kana(P(i).author_yomi)];
+    const dropLast = i => [null, P(i).title.slice(0, -1), P(i).author];
+    const wideSpace = i => [null, P(i).title, P(i).author.slice(0, 2) + "\u3000" + P(i).author.slice(2)];
+    const noAuthor = i => [null, P(i).title, ""];
+    const plan = [
+      [[B(1), B(2), B(5), B(8), B(12)], [B(1), B(4), B(6), wideSpace(2)], [dropLast(1), B(9), B(15)], [B(2), B(5), B(18), B(19), B(20)], [kanaAuthor(1), B(7), B(13)]],
+      [[B(5), B(1), B(11), B(17)], [B(3), B(14), B(16)], [B(2), B(1), dropLast(5), B(21)], [B(23), B(22), B(24)], [wideSpace(8), B(6), B(10)], [noAuthor(9), B(12)]],
+      [...Array(6)].map(() => [B(24), B(22), B(21), B(20), B(19)]).concat([[B(1), B(2)]]),
+    ];
     const base = Date.now() - 3 * 86400000;
-    for (const sid of sids) plan[sid].forEach((v, i) => {
+    sids.forEach((sid, si) => plan[si].forEach((v, i) => {
       const code = codes[sid][i], b = db.ballots.find(b => b.code === code);
-      b.used_at = fmtDate(new Date(sid === sids[2] && i < 6 ? base + 30 * 3600000 + i * 60000 : base + (i * 7 + sid) * 3600000));
+      b.used_at = fmtDate(new Date(si === 2 && i < 6 ? base + 30 * 3600000 + i * 60000 : base + (i * 7 + sid) * 3600000));
       v.forEach(([bid, t, a], pos) => { if (bid) { t = bookById[bid].title; a = bookById[bid].author; } db.items.push({code, position: pos + 1, book_id: bid, title: t, author: a}); });
-    });
+    }));
     save();
   }
 

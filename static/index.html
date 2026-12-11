@@ -14,6 +14,7 @@
 <main>
   <div class="vhero"><img src="/img/hero_vote.jpg" alt="本を手に笑顔で話す書店員さんたち">
     <div class="t"><b><span class="nw">いちばん売りたい本に、</span><span class="nw">あなたの1票を。</span></b><span>投票券のIDで、推したい本を最大5冊まで選べます。</span></div></div>
+  <div id="period" class="period hidden"></div>
   <div class="steps"><span id="st1" class="on">1. IDを入力</span><span id="st2">2. 本を選ぶ</span><span id="st3">3. 確認</span><span id="st4">4. 完了</span></div>
 
   <!-- 1. ID入力 -->
@@ -68,6 +69,7 @@
     <div class="msg ok">投票を受け付けました。このIDは使用済みになりました。</div>
     <p class="muted">この画面は閉じていただいて大丈夫です。</p>
   </section>
+  <p class="muted" id="credit" style="text-align:center;font-size:12px"></p>
 </main>
 <script>
 const $ = id => document.getElementById(id);
@@ -88,9 +90,23 @@ function msg(el, text, type = "err") { $(el).innerHTML = text ? `<div class="msg
 const qsId = new URLSearchParams(location.search).get("id");
 if (qsId) $("code").value = qsId;
 
+const WD = "日月火水木金土";
+const jdate = v => { const d = new Date(v); return `${d.getMonth() + 1}月${d.getDate()}日（${WD[d.getDay()]}）${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`; };
+function leftText(ms) {
+  const d = Math.floor(ms / 86400000), h = Math.floor(ms % 86400000 / 3600000);
+  return d >= 1 ? `あと${d}日` : h >= 1 ? `あと${h}時間` : "まもなく";
+}
 api("/api/status").then(s => {
   MAX = s.max_books; document.querySelectorAll(".maxn").forEach(e => e.textContent = MAX);
-  if (!s.open) msg("m1", "現在、投票の受付期間外です。", "info");
+  const now = new Date(s.now), p = $("period");
+  let html = "";
+  if (s.state === "before") html = `<b>受付開始まで${leftText(new Date(s.start) - now)}</b><span>受付期間：${jdate(s.start)} 〜 ${s.end ? jdate(s.end) : ""}</span>`;
+  else if (s.state === "open" && s.end) html = `<b>締切まで${leftText(new Date(s.end) - now)}</b><span>受付期間：${s.start ? jdate(s.start) + " 〜 " : ""}${jdate(s.end)} まで</span>`;
+  else if (s.state === "closed") html = `<b>投票の受付は締め切りました</b><span>${s.end ? "締切：" + jdate(s.end) : ""}</span>`;
+  else if (s.state === "paused") html = `<b>ただいま受付を一時停止しています</b>`;
+  if (html) { p.innerHTML = html; p.classList.remove("hidden"); p.classList.toggle("closed", !s.open); }
+  if (!s.open) { $("btnCheck").disabled = true; $("code").disabled = true; }
+  if (s.books) $("credit").textContent = s.books.real ? `候補に出る本：${s.books.period[0]}〜${s.books.period[1]}に出た日本の小説 ${s.total_books.toLocaleString()}冊（書誌データ：国立国会図書館サーチ／表紙：openBD）` : "候補に出る本は架空のお試しデータです";
 });
 
 $("btnCheck").onclick = async () => {
@@ -112,14 +128,14 @@ $("q").addEventListener("input", () => {
     const r = await api("/api/books?q=" + encodeURIComponent(q));
     $("hits").classList.remove("hidden");
     $("hits").innerHTML = r.books.length ? r.books.map(b =>
-      `<div class="hit" data-id="${esc(b.book_id)}" data-t="${esc(b.title)}" data-a="${esc(b.author)}">
-         <b>${esc(b.title)}</b><span class="muted">${esc(b.author)}／${esc(b.publisher)}（${esc(b.pubdate)}）</span></div>`).join("")
+      `<div class="hit" data-id="${esc(b.book_id)}" data-t="${esc(b.title)}" data-a="${esc(b.author)}" data-c="${esc(b.cover)}">
+         ${cover(b.cover, b.title)}<div><b>${esc(b.title)}</b><span class="muted">${esc(b.author)}／${esc(b.publisher)}（${esc(b.pubdate.replace("-", "年"))}月）${b.series ? "<br>" + esc(b.series) : ""}${b.edition ? "　" + esc(b.edition) : ""}</span></div></div>`).join("")
       : `<div class="hit muted" style="cursor:default">見つかりませんでした。下の「候補に出てこない本を入れる」から入力できます。</div>`;
   }, 200);
 });
 $("hits").addEventListener("click", e => {
   const h = e.target.closest(".hit[data-id]"); if (!h) return;
-  add({book_id: h.dataset.id, title: h.dataset.t, author: h.dataset.a});
+  add({book_id: h.dataset.id, title: h.dataset.t, author: h.dataset.a, cover: h.dataset.c});
   $("q").value = ""; $("hits").classList.add("hidden");
 });
 $("btnFree").onclick = () => {
@@ -135,8 +151,12 @@ function add(b) {
   if (b.book_id && picked.some(p => p.book_id === b.book_id)) return msg("m2", "その本はもう選ばれています。");
   picked.push(b); render();
 }
+const HUES = [212, 4, 145, 32, 268, 190, 340, 95];
+function fake(t) { let h = 0; for (const c of String(t)) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return `<span class="cv none" style="--h:${HUES[h % HUES.length]}"><i>${esc(String(t).split(/[:：]/)[0].slice(0, 14))}</i></span>`; }
+function cover(u, t) { return u ? `<img class="cv" src="${esc(u)}" alt="" loading="lazy" onerror="this.outerHTML=fake(this.dataset.t)" data-t="${esc(t)}">` : fake(t); }
 function li(b, i, removable) {
-  return `<li><span class="num">${i + 1}</span><span class="t">${esc(b.title)}${b.free ? '<span class="tag">手入力</span>' : ""}<small>${esc(b.author || "（著者名なし）")}</small></span>
+  return `<li><span class="num">${i + 1}</span>${b.free ? "" : cover(b.cover, b.title)}<span class="t">${esc(b.title)}${b.free ? '<span class="tag">手入力</span>' : ""}<small>${esc(b.author || "（著者名なし）")}</small></span>
     ${removable ? `<span class="row"><button class="ghost small" data-up="${i}" ${i === 0 ? "disabled" : ""}>↑</button><button class="danger small" data-del="${i}">外す</button></span>` : ""}</li>`;
 }
 function render() {

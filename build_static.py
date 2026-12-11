@@ -16,11 +16,12 @@ SRC = os.path.join(BASE, "static")
 OUT = os.path.join(BASE, "docs")
 
 BANNER = """<div style="background:#fff4d6;color:#5c3d00;font-size:13px;padding:8px 16px;line-height:1.6;border-bottom:1px solid #f0d58a">
-<b>テスト版です。</b>入力した内容はお使いの端末のブラウザの中だけに保存され、ほかの人とは共有されません。本はすべて架空のお試しデータです。
+<b>テスト版です。</b>入力した内容はお使いの端末のブラウザの中だけに保存され、ほかの人とは共有されません。本は実在の本の一覧ですが、票と書店はすべて架空のお試しデータです。
 <span style="white-space:nowrap">｜ <a href="index.html">投票ページ</a> ｜ <a href="store.html">店舗申請</a> ｜ <a href="admin.html">管理ページ</a></span>
 </div>"""
 
 HEAD = """<meta name="robots" content="noindex, nofollow">
+<!-- noindex -->
 <script src="books.js"></script>
 <script src="demo-api.js"></script>
 </head>"""
@@ -39,12 +40,23 @@ def main():
     shutil.copytree(os.path.join(SRC, "img"), os.path.join(OUT, "img"))
     shutil.copy(os.path.join(SRC, "style.css"), OUT)
     shutil.copy(os.path.join(BASE, "demo", "demo-api.js"), OUT)
-    with open(os.path.join(BASE, "books_sample.json"), encoding="utf-8") as f:
-        books = json.load(f)
+    real = os.path.join(BASE, "books.json")
+    if os.path.exists(real):
+        with open(real, encoding="utf-8") as f:
+            data = json.load(f)
+        keep = ("book_id", "title", "author", "publisher", "pubdate", "series", "edition", "cover", "title_yomi", "author_yomi")
+        books = [{k: b[k] for k in keep if b.get(k)} for b in data["books"]]
+        info = {"real": True, "period": data["period"], "source": data["source"]}
+    else:
+        with open(os.path.join(BASE, "books_sample.json"), encoding="utf-8") as f:
+            books = json.load(f)
+        info = {"real": False, "period": None, "source": "架空のお試しデータ"}
     with open(os.path.join(OUT, "books.js"), "w", encoding="utf-8") as f:
-        f.write("window.__BOOKS__ = " + json.dumps(books, ensure_ascii=False) + ";\n")
+        f.write("window.__BOOK_INFO__ = " + json.dumps(info, ensure_ascii=False) + ";\n")
+        f.write("window.__BOOKS__ = " + json.dumps(books, ensure_ascii=False, separators=(",", ":")) + ";\n")
+    print(f"本の一覧：{len(books)}冊（{info['source']}）")
 
-    for name in ("index.html", "store.html", "admin.html", "print.html"):
+    for name in ("index.html", "store.html", "admin.html", "print.html", "status.html"):
         with open(os.path.join(SRC, name), encoding="utf-8") as f:
             s = f.read()
         s = s.replace('href="/style.css"', 'href="style.css"').replace('src="/img/', 'src="img/')

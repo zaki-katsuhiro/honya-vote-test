@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>本屋大賞 投票券の使用状況（試作）</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <h1>本屋大賞 投票券の使用状況</h1>
+  <p>お店にお配りした投票券のうち、何枚が投票に使われたかを確認できるページです。</p>
+</header>
+<main>
+  <div id="m"></div>
+  <section class="card hidden" id="box">
+    <h2 id="store" style="font-size:22px;margin-bottom:4px"></h2>
+    <p class="muted" id="when" style="margin-top:0"></p>
+    <div class="kpis" style="grid-template-columns:repeat(3,1fr)">
+      <div class="kpi"><div class="l">お配りした枚数</div><div class="v" id="issued"></div></div>
+      <div class="kpi blue"><div class="l">投票に使われた枚数</div><div class="v" id="used"></div></div>
+      <div class="kpi"><div class="l">まだ使われていない枚数</div><div class="v" id="unused"></div></div>
+    </div>
+    <div class="row" style="justify-content:space-between"><b>投票率</b><b id="rate" style="font-size:22px;color:var(--blue)"></b></div>
+    <div class="bar" style="height:18px;margin-top:6px"><i id="bar"></i></div>
+    <div class="msg info" id="period" style="margin-top:18px"></div>
+    <p class="muted">誰が投票したかが分からないように、このページでは枚数だけをお知らせしています（どの投票券が使われたかは表示しません）。</p>
+    <button class="ghost" onclick="load()">最新の状態にする</button>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const WD = "日月火水木金土";
+const jdate = v => { const d = new Date(v); return `${d.getMonth() + 1}月${d.getDate()}日（${WD[d.getDay()]}）${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`; };
+async function load() {
+  const t = new URLSearchParams(location.search).get("t") || "";
+  const r = await (await fetch("/api/store-status?t=" + encodeURIComponent(t))).json();
+  if (!r.ok) { $("m").innerHTML = '<div class="msg err"></div>'; $("m").firstChild.textContent = r.error; return; }
+  $("box").classList.remove("hidden");
+  $("store").textContent = r.store;
+  $("when").textContent = "表示した時刻：" + jdate(r.vote.now);
+  $("issued").innerHTML = r.issued + "<small>枚</small>";
+  $("used").innerHTML = r.used + "<small>枚</small>";
+  $("unused").innerHTML = r.unused + "<small>枚</small>";
+  $("rate").textContent = r.rate + "%"; $("bar").style.width = r.rate + "%";
+  const v = r.vote, ms = v.end ? new Date(v.end) - new Date(v.now) : 0;
+  const d = Math.floor(ms / 86400000), h = Math.floor(ms % 86400000 / 3600000);
+  const left = d >= 1 ? `あと${d}日` : h >= 1 ? `あと${h}時間` : "まもなく締切";
+  $("period").textContent = v.state === "open" ? (v.end ? `締切は ${jdate(v.end)} です（${left}）。まだの方へのお声がけをお願いします。` : "投票を受け付けています。")
+    : v.state === "before" ? `受付は ${jdate(v.start)} から始まります。` : v.state === "closed" ? "投票の受付は締め切りました。ご協力ありがとうございました。" : "ただいま受付を一時停止しています。";
+}
+load();
+</script>
+</body>
+</html>

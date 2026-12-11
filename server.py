@@ -74,19 +74,67 @@ CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT);
 """
 
 
+BOOKS, BOOK_BY_ID, BOOK_INFO = [], {}, {}
+
+
+def load_books():
+    """books.json（国会図書館サーチから作った本物の一覧）があればそれを、なければお試しの架空データを使う"""
+    real = os.path.join(BASE, "books.json")
+    if os.path.exists(real):
+        with open(real, encoding="utf-8") as f:
+            data = json.load(f)
+        books = data["books"]
+        BOOK_INFO.update({"period": data.get("period"), "source": data.get("source"), "real": True})
+    else:
+        with open(os.path.join(BASE, "books_sample.json"), encoding="utf-8") as f:
+            books = json.load(f)
+        BOOK_INFO.update({"period": None, "source": "架空のお試しデータ", "real": False})
+    for b in books:
+        if "title_yomi" not in b:
+            t, _, a = (b.get("yomi") or "").partition(" ")
+            b["title_yomi"], b["author_yomi"] = t, a
+        for k in ("publisher", "pubdate", "series", "edition", "cover"):
+            b.setdefault(k, "")
+        b["_t"] = norm(b["title"]) + "\t" + norm(b["title_yomi"])
+        b["_a"] = norm(b["author"]) + "\t" + norm(b["author_yomi"]) + "\t" + norm(b["series"])
+    BOOKS[:] = books
+    BOOK_BY_ID.clear()
+    BOOK_BY_ID.update({b["book_id"]: b for b in books})
+
+
+def public_book(b):
+    return {k: b[k] for k in ("book_id", "title", "author", "publisher", "pubdate", "series", "edition", "cover")}
+
+
+def search_books(q):
+    kw = norm(q)
+    if not kw:
+        return []
+    hits = []
+    for b in BOOKS:
+        if kw in b["_t"]:
+            rank = 0 if b["_t"].startswith(kw) else 1
+        elif kw in b["_a"]:
+            rank = 2
+        else:
+            continue
+        hits.append((rank, b))
+    hits.sort(key=lambda x: (x[0], -int((x[1]["pubdate"] or "0").replace("-", "") or 0)))
+    return [public_book(b) for _, b in hits[:30]]
+
+
 def init_db():
     os.makedirs(DATA_DIR, exist_ok=True)
     con = db()
     con.executescript(SCHEMA)
-    if con.execute("SELECT COUNT(*) FROM books").fetchone()[0] == 0:
-        with open(os.path.join(BASE, "books_sample.json"), encoding="utf-8") as f:
-            for b in json.load(f):
-                con.execute("INSERT INTO books VALUES(?,?,?,?,?,?)",
-                            (b["book_id"], b["title"], b["author"], b["publisher"], b["pubdate"], b.get("yomi", "")))
-    cols = [r[1] for r in con.execute("PRAGMA table_info(ballots)")]
-    if "void_at" not in cols:
-        con.execute("ALTER TABLE ballots ADD COLUMN void_at TEXT")
-    con.execute("INSERT OR IGNORE INTO settings VALUES('open','1')")
+    for table, col in (("ballots", "void_at"), ("stores", "view_token")):
+        cols = [r[1] for r in con.execute(f"PRAGMA table_info({table})")]
+        if col not in cols:
+            con.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT")
+    old = get_setting(con, "open")
+    con.execute("INSERT OR IGNORE INTO settings VALUES('paused',?)", ("1" if old == "0" else "0",))
+    con.execute("INSERT OR IGNORE INTO settings VALUES('start','')")
+    con.execute("INSERT OR IGNORE INTO settings VALUES('end','')")
     con.close()
     if not os.path.exists(PW_PATH):
         with open(PW_PATH, "w") as f:
@@ -101,6 +149,31 @@ def now_str():
 def get_setting(con, k):
     r = con.execute("SELECT v FROM settings WHERE k=?", (k,)).fetchone()
     return r[0] if r else None
+
+
+def vote_state(con):
+    """受付期間（開始・締切の日時）と一時停止から、いま投票できるかを決める"""
+    paused = get_setting(con, "paused") == "1"
+    start, end = get_setting(con, "start") or "", get_setting(con, "end") or ""
+    now = datetime.now().strftime("%Y-%m-%dT%H:%M")
+    if paused:
+        st = "paused"
+    elif start and now < start:
+        st = "before"
+    elif end and now > end:
+        st = "closed"
+    else:
+        st = "open"
+    return {"state": st, "open": st == "open", "start": start, "end": end, "paused": paused,
+            "now": datetime.now().strftime("%Y-%m-%dT%H:%M:%S")}
+
+
+def closed_message(v):
+    if v["state"] == "before":
+        return "投票の受付はまだ始まっていません（{}から）。".format(v["start"].replace("T", " "))
+    if v["state"] == "closed":
+        return "投票の受付は締め切りました。"
+    return "現在、投票の受付を一時停止しています。"
 
 
 # ------------------------------------------------------------------ ID
@@ -161,7 +234,7 @@ def load_merges(con):
 def aggregate(con):
     """全票を名寄せ後のグループ単位にまとめる"""
     merges = load_merges(con)
-    books = {r["book_id"]: dict(r) for r in con.execute("SELECT * FROM books")}
+    books = BOOK_BY_ID
     groups = {}
     rows = con.execute("""SELECT v.*, b.store_id FROM vote_items v
                           JOIN ballots b ON b.code = v.code""").fetchall()
@@ -182,13 +255,13 @@ def aggregate(con):
         if k.startswith("b:") and k[2:] in books:
             b = books[k[2:]]
             title, author, from_cat = b["title"], b["author"], True
-            parts = (b.get("yomi") or "").split(" ", 1)
-            yomi = (parts[0], parts[1] if len(parts) > 1 else "")
+            yomi = (b["title_yomi"], b["author_yomi"])
         else:
             (title, author), _ = g["labels"].most_common(1)[0]
             from_cat = False
         variants = [{"title": t, "author": a, "count": n} for (t, a), n in g["labels"].most_common()]
-        out.append({"key": k, "title": title, "author": author, "from_catalog": from_cat, "yomi": yomi,
+        cover = books[k[2:]]["cover"] if from_cat else ""
+        out.append({"key": k, "title": title, "author": author, "from_catalog": from_cat, "yomi": yomi, "cover": cover,
                     "points": g["points"], "votes": g["votes"], "stores": len(g["stores"]),
                     "variants": variants, "merged_from": len(g["raw_keys"])})
     out.sort(key=lambda x: (-x["points"], -x["votes"], x["title"]))
@@ -224,8 +297,8 @@ def key_labels(con):
     for r in con.execute("SELECT book_id, title, author FROM vote_items"):
         labels.setdefault(item_key(r["book_id"], r["title"], r["author"]),
                           f'{r["title"]}（{r["author"] or "著者なし"}）')
-    for r in con.execute("SELECT book_id, title, author FROM books"):
-        labels["b:" + r["book_id"]] = f'{r["title"]}（{r["author"]}）'
+    for b in BOOKS:
+        labels["b:" + b["book_id"]] = f'{b["title"]}（{b["author"]}）'
     return labels
 
 
@@ -306,8 +379,9 @@ def dashboard(con):
         "issued": one("SELECT COUNT(*) FROM ballots WHERE void_at IS NULL"),
         "used": one("SELECT COUNT(*) FROM ballots WHERE used_at IS NOT NULL"),
         "void": one("SELECT COUNT(*) FROM ballots WHERE void_at IS NOT NULL"),
-        "open": get_setting(con, "open") == "1",
+        "open": vote_state(con)["open"],
     }
+    tot["vote"] = vote_state(con)
     tot["rate"] = round(tot["used"] / tot["issued"] * 100) if tot["issued"] else 0
     daily = [dict(r) for r in con.execute("""SELECT substr(used_at,1,10) day, COUNT(*) n FROM ballots
         WHERE used_at IS NOT NULL GROUP BY day ORDER BY day""")]
@@ -422,16 +496,23 @@ class Handler(BaseHTTPRequestHandler):
         con = db()
         try:
             if p == "/api/status":
-                return self.send_json({"open": get_setting(con, "open") == "1", "max_books": MAX_BOOKS})
+                return self.send_json(dict(vote_state(con), max_books=MAX_BOOKS, books=BOOK_INFO, total_books=len(BOOKS)))
             if p == "/api/books":
-                kw = norm((q.get("q") or [""])[0])
-                if len(kw) < 1:
-                    return self.send_json({"books": []})
-                hits = []
-                for r in con.execute("SELECT * FROM books ORDER BY title"):
-                    if kw in norm(r["title"]) or kw in norm(r["author"]) or kw in norm(r["yomi"]):
-                        hits.append(dict(r))
-                return self.send_json({"books": hits[:20]})
+                return self.send_json({"books": search_books((q.get("q") or [""])[0])})
+            if p == "/api/store-status":
+                if self.too_many_fails():
+                    return self.err("しばらく時間をおいてください", 429)
+                t = (q.get("t") or [""])[0]
+                s = con.execute("SELECT * FROM stores WHERE view_token=? AND status='approved'", (t,)).fetchone() if t else None
+                if not s:
+                    self.add_fail()
+                    return self.err("このページは見つかりません。届いたURLをもう一度ご確認ください。", 404)
+                one = lambda sql: con.execute(sql, (s["id"],)).fetchone()[0]
+                issued = one("SELECT COUNT(*) FROM ballots WHERE store_id=? AND void_at IS NULL")
+                used = one("SELECT COUNT(*) FROM ballots WHERE store_id=? AND used_at IS NOT NULL")
+                return self.send_json({"ok": True, "store": (s["name"] + " " + (s["branch"] or "")).strip(),
+                                       "issued": issued, "used": used, "unused": issued - used,
+                                       "rate": round(used / issued * 100) if issued else 0, "vote": vote_state(con)})
             if not p.startswith("/api/admin/"):
                 return self.err("not found", 404)
             if not self.is_admin():
@@ -441,8 +522,8 @@ class Handler(BaseHTTPRequestHandler):
                     (SELECT COUNT(*) FROM ballots b WHERE b.store_id=s.id AND void_at IS NULL) issued,
                     (SELECT COUNT(*) FROM ballots b WHERE b.store_id=s.id AND used_at IS NOT NULL) used
                     FROM stores s ORDER BY s.status='approved', s.id DESC""").fetchall()
-                return self.send_json({"stores": [dict(r) for r in rows],
-                                       "open": get_setting(con, "open") == "1"})
+                return self.send_json({"stores": [dict(r) for r in rows], "open": vote_state(con)["open"],
+                                       "vote": vote_state(con)})
             if p == "/api/admin/ballots":
                 sid = int((q.get("store_id") or ["0"])[0])
                 s = con.execute("SELECT * FROM stores WHERE id=?", (sid,)).fetchone()
@@ -536,16 +617,18 @@ class Handler(BaseHTTPRequestHandler):
             return self.err("このIDは無効になっています。お店の担当の方にご確認ください。")
         if r["used_at"]:
             return self.err("このIDはすでに投票に使われています。")
-        if get_setting(con, "open") != "1":
-            return self.err("現在、投票の受付期間外です。")
+        v = vote_state(con)
+        if not v["open"]:
+            return self.err(closed_message(v))
         return self.send_json({"ok": True, "code": fmt_code(code),
                                "store": (r["name"] + " " + (r["branch"] or "")).strip()})
 
     def api_vote(self, con, d):
         if self.too_many_fails():
             return self.err("しばらく時間をおいてください", 429)
-        if get_setting(con, "open") != "1":
-            return self.err("現在、投票の受付期間外です。")
+        v = vote_state(con)
+        if not v["open"]:
+            return self.err(closed_message(v))
         code = clean_code(d.get("code"))
         items = d.get("items") or []
         if not isinstance(items, list) or not (1 <= len(items) <= MAX_BOOKS):
@@ -554,7 +637,7 @@ class Handler(BaseHTTPRequestHandler):
         for it in items:
             bid = str(it.get("book_id") or "").strip()
             if bid:
-                b = con.execute("SELECT * FROM books WHERE book_id=?", (bid,)).fetchone()
+                b = BOOK_BY_ID.get(bid)
                 if not b:
                     return self.err("本の情報が正しくありません。選び直してください。")
                 t, a = b["title"], b["author"]
@@ -621,7 +704,8 @@ class Handler(BaseHTTPRequestHandler):
             if not (1 <= n <= MAX_STAFF_PER_STORE):
                 return self.err("発行枚数が正しくありません")
             con.execute("BEGIN IMMEDIATE")
-            con.execute("UPDATE stores SET status='approved' WHERE id=?", (sid,))
+            con.execute("UPDATE stores SET status='approved', view_token=COALESCE(view_token, ?) WHERE id=?",
+                        (secrets.token_urlsafe(12), sid))
             made = issue_codes(con, sid, n)
             con.execute("COMMIT")
             return self.send_json({"ok": True, "issued": len(made)})
@@ -667,12 +751,70 @@ class Handler(BaseHTTPRequestHandler):
             con.execute("INSERT OR IGNORE INTO dismissed VALUES(?,?)", (a, b))
             return self.send_json({"ok": True})
         if p == "/api/admin/settings":
-            con.execute("INSERT OR REPLACE INTO settings VALUES('open',?)", ("1" if d.get("open") else "0",))
+            pat = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})?$")
+            start, end = str(d.get("start") or ""), str(d.get("end") or "")
+            if not pat.match(start) or not pat.match(end):
+                return self.err("日時の形が正しくありません")
+            if start and end and start >= end:
+                return self.err("締切は開始より後にしてください")
+            con.execute("INSERT OR REPLACE INTO settings VALUES('paused',?)", ("1" if d.get("paused") else "0",))
+            con.execute("INSERT OR REPLACE INTO settings VALUES('start',?)", (start,))
+            con.execute("INSERT OR REPLACE INTO settings VALUES('end',?)", (end,))
             return self.send_json({"ok": True})
         return self.err("not found", 404)
 
 
 # ------------------------------------------------------------------ お試しデータ
+def pick_demo_books(n=24):
+    """お試しの票に使う本を一覧から選ぶ（表紙があり、版の違いがない本を期間全体からまんべんなく）"""
+    pool = [b for b in BOOKS if b["author"] and not b["edition"] and len(b["title"]) <= 18
+            and b["title_yomi"] and b["author_yomi"]]
+    good = [b for b in pool if b["cover"]] or pool
+    if len(good) < n:
+        good = pool if len(pool) >= n else BOOKS
+    seen, out = set(), []
+    step = max(1, len(good) // (n * 2))
+    for b in good[::step] + good:
+        if b["title"] not in seen:
+            seen.add(b["title"])
+            out.append(b)
+        if len(out) == n:
+            break
+    return out
+
+
+def kana(s):
+    return "".join(chr(ord(c) - 0x60) if "ァ" <= c <= "ヶ" else c for c in s).replace("・", " ")
+
+
+def demo_plan(pick):
+    """お試しの票。書き間違い（手入力）も混ぜて、名寄せと不正チェックを試せるようにする"""
+    B = lambda i: (pick[i - 1]["book_id"], None, None)
+    kana_author = lambda i: (None, pick[i - 1]["title"], kana(pick[i - 1]["author_yomi"]))
+    drop_last = lambda i: (None, pick[i - 1]["title"][:-1], pick[i - 1]["author"])
+    wide_space = lambda i: (None, pick[i - 1]["title"], pick[i - 1]["author"][:2] + "\u3000" + pick[i - 1]["author"][2:])
+    no_author = lambda i: (None, pick[i - 1]["title"], "")
+    return [
+        [  # 1店目：ふつうの投票＋書き間違い
+            [B(1), B(2), B(5), B(8), B(12)],
+            [B(1), B(4), B(6), wide_space(2)],
+            [drop_last(1), B(9), B(15)],
+            [B(2), B(5), B(18), B(19), B(20)],
+            [kana_author(1), B(7), B(13)],
+        ],
+        [  # 2店目
+            [B(5), B(1), B(11), B(17)],
+            [B(3), B(14), B(16)],
+            [B(2), B(1), drop_last(5), B(21)],
+            [B(23), B(22), B(24)],
+            [wide_space(8), B(6), B(10)],
+            [no_author(9), B(12)],
+        ],
+        # 3店目：不自然な集中（同じ5冊×6票を数分のあいだに）
+        [[B(24), B(22), B(21), B(20), B(19)] for _ in range(6)] + [[B(1), B(2)]],
+    ]
+
+
 def seed_demo():
     for f in (DB_PATH, DB_PATH + "-journal", DB_PATH + "-wal"):
         if os.path.exists(f):
@@ -684,35 +826,18 @@ def seed_demo():
               ("さくら堂書店", "天神店", "福岡県", "092-000-0003（店舗代表）", 10)]
     sids = []
     for s in stores:
-        cur = con.execute("INSERT INTO stores(name, branch, pref, contact, staff_count, status, created_at) "
-                          "VALUES(?,?,?,?,?,'approved',?)", s + (now_str(),))
+        cur = con.execute("INSERT INTO stores(name, branch, pref, contact, staff_count, status, created_at, view_token) "
+                          "VALUES(?,?,?,?,?,'approved',?,?)", s + (now_str(), secrets.token_urlsafe(12)))
         sids.append(cur.lastrowid)
     con.execute("INSERT INTO stores(name, branch, pref, contact, staff_count, created_at) VALUES(?,?,?,?,?,?)",
                 ("みなと書房", "", "神奈川県", "045-000-0004（店舗代表）", 5, now_str()))
+    # 受付期間：お試しでは「1週間前から3週間後まで」
+    today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+    con.execute("UPDATE settings SET v=? WHERE k='start'", ((today - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M"),))
+    con.execute("UPDATE settings SET v=? WHERE k='end'", ((today + timedelta(days=21, hours=23, minutes=59)).strftime("%Y-%m-%dT%H:%M"),))
     codes = {sid: issue_codes(con, sid, n) for sid, n in zip(sids, [8, 12, 10])}
-    B = lambda i: ("S%03d" % i, None, None)
-    T = lambda t, a: (None, t, a)
+    plan = dict(zip(sids, demo_plan(pick_demo_books())))
     base = datetime.now() - timedelta(days=3)
-    plan = {
-        sids[0]: [  # ふつうの投票＋書き間違い
-            [B(1), B(2), B(5), B(8), B(12)],
-            [B(1), B(4), B(6), T("夜明けの図書室", "朝倉ひかり")],
-            [T("燈台守のレシピ", "水森透"), B(9), B(15)],
-            [B(2), B(5), B(18), B(19), B(20)],
-            [T("灯台守のレシピ", "みずもり とおる"), B(7), B(13)],
-        ],
-        sids[1]: [
-            [B(5), B(1), B(11), B(17)],
-            [B(3), B(14), B(16)],
-            [B(2), B(1), T("ぎんが鉄道の修理工", "星川航"), B(21)],
-            [B(23), B(22), B(24)],
-            [T("百年後の手紙", "古川　文"), B(6), B(10)],
-            [T("ねこと暮らす探偵事務所", ""), B(12)],
-        ],
-        sids[2]: [  # 不自然な集中（同じ5冊×6票、数分のあいだ）
-            [B(24), B(22), B(21), B(20), B(19)] for _ in range(6)
-        ] + [[B(1), B(2)]],
-    }
     for sid, votes in plan.items():
         for i, v in enumerate(votes):
             code = codes[sid][i]
@@ -723,8 +848,7 @@ def seed_demo():
             con.execute("UPDATE ballots SET used_at=? WHERE code=?", (t.strftime("%Y-%m-%d %H:%M:%S"), code))
             for pos, (bid, title, author) in enumerate(v, 1):
                 if bid:
-                    b = con.execute("SELECT * FROM books WHERE book_id=?", (bid,)).fetchone()
-                    title, author = b["title"], b["author"]
+                    title, author = BOOK_BY_ID[bid]["title"], BOOK_BY_ID[bid]["author"]
                 con.execute("INSERT INTO vote_items(code, position, book_id, title, author) VALUES(?,?,?,?,?)",
                             (code, pos, bid, title, author))
     con.close()
@@ -732,6 +856,8 @@ def seed_demo():
 
 
 def main():
+    load_books()
+    print(f"本の一覧：{len(BOOKS)}冊（{BOOK_INFO['source']}）")
     if "--demo" in sys.argv:
         seed_demo()
     else:
