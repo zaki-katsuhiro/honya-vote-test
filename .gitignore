@@ -1,0 +1,5 @@
+data/
+_素材_原本/
+__pycache__/
+.DS_Store
+.claude/

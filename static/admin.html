@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>本屋大賞 管理ページ（試作）</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body class="admin">
+
+<main id="login" style="max-width:420px;margin:80px auto;padding:0 16px">
+  <section class="card">
+    <h2 style="color:var(--blue)">本屋大賞 管理ページ</h2>
+    <p class="muted">事務局専用です。</p>
+    <label for="pw">管理パスワード</label><input id="pw" type="password">
+    <div id="mLogin"></div>
+    <button class="big" style="margin-top:14px" id="btnLogin">ログイン</button>
+  </section>
+</main>
+
+<div id="app" class="layout hidden">
+  <nav class="side">
+    <div class="logo">本屋大賞<small>投票 管理ページ（試作）</small></div>
+    <button data-v="dash" class="on"><span class="ico">▦</span>ダッシュボード</button>
+    <button data-v="stores"><span class="ico">⌂</span>店舗・ID管理<span class="badge hidden" id="bPending"></span></button>
+    <button data-v="results"><span class="ico">≡</span>集計結果</button>
+    <button data-v="merge"><span class="ico">⇄</span>名寄せ<span class="badge hidden" id="bMerge"></span></button>
+    <button data-v="check"><span class="ico">!</span>不正チェック<span class="badge hidden" id="bFlag"></span></button>
+    <button data-v="settings"><span class="ico">⚙</span>設定</button>
+  </nav>
+
+  <div class="content">
+    <!-- ダッシュボード -->
+    <section id="v-dash">
+      <div class="banner"><img src="/img/admin_header.jpg" alt="" onerror="this.remove()">
+        <div class="txt"><b>本屋大賞 投票のようす</b><span id="dState"></span></div></div>
+      <div class="kpis" id="kpis"></div>
+      <div class="grid2">
+        <div>
+          <div class="card"><h2>投票の進み具合</h2>
+            <div class="row" style="justify-content:space-between"><span class="muted" id="rateTxt"></span><b id="rateNum"></b></div>
+            <div class="bar" style="height:16px;margin-top:6px"><i id="rateBar"></i></div>
+            <h2 style="margin-top:22px">日ごとの投票数</h2><div class="chart" id="chart"></div>
+          </div>
+          <div class="card"><h2>都道府県別</h2><div id="prefTbl"></div></div>
+        </div>
+        <div>
+          <div class="card todo"><h2>いまやること</h2><div id="todo"></div></div>
+          <div class="card"><h2>いまの上位5冊</h2><div id="top5"></div>
+            <p class="muted" style="margin:8px 0 0">名寄せ・不正チェックが済むまでは途中経過です。</p></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 店舗・ID管理 -->
+    <section id="v-stores" class="hidden">
+      <h1>店舗・ID管理</h1>
+      <div class="split">
+        <div class="card">
+          <div class="toolbar">
+            <input id="sq" type="text" placeholder="書店名・都道府県で絞り込み">
+            <select id="sf"><option value="">すべて</option><option value="pending">申請中</option><option value="approved">承認済み</option><option value="flag">要確認</option><option value="rejected">見送り</option></select>
+          </div>
+          <div id="storesTbl"></div>
+        </div>
+        <div class="card detail" id="detail"><p class="muted">左の一覧から書店を選ぶと、発行したIDと投票のようすがここに出ます。</p></div>
+      </div>
+    </section>
+
+    <!-- 集計結果 -->
+    <section id="v-results" class="hidden">
+      <div class="row" style="justify-content:space-between;margin-bottom:12px"><h1 style="margin:0">集計結果</h1>
+        <a href="/api/admin/export.csv"><button class="ghost small">表計算用に書き出す（CSV）</button></a></div>
+      <div class="card"><p class="muted" id="sum"></p><div id="resultsTbl"></div></div>
+    </section>
+
+    <!-- 名寄せ -->
+    <section id="v-merge" class="hidden">
+      <h1>名寄せ（同じ本をまとめる）</h1>
+      <div class="card"><h2>同じ本かもしれない組み合わせ</h2>
+        <p class="muted">機械が「似ている」と判断した組み合わせです。最終判断は人が行います。上下巻・単行本と文庫・別の作品など、まとめるべきでないものは「別の本」を押してください。</p>
+        <div id="sugg"></div></div>
+      <div class="card"><h2>まとめた記録（取り消しできます）</h2><div id="merges"></div></div>
+    </section>
+
+    <!-- 不正チェック -->
+    <section id="v-check" class="hidden">
+      <h1>不正チェック</h1>
+      <div class="card"><p class="muted">「同じ組み合わせの票が多い」「短時間に集中」など、1人で複数IDを使った可能性がある店舗に印が付きます。印＝不正と決まったわけではありません。確認のきっかけにしてください。書店名を押すと、その店の詳細を開きます。</p>
+        <div id="checkTbl"></div></div>
+    </section>
+
+    <!-- 設定 -->
+    <section id="v-settings" class="hidden">
+      <h1>設定</h1>
+      <div class="card">
+        <label class="row" style="font-weight:600"><input type="checkbox" id="open"> 投票を受け付ける</label>
+        <p class="muted">外すと、書店員さんがIDを入れても「受付期間外」と表示されます。</p>
+        <h2 style="margin-top:18px">数え方</h2><p id="countRule"></p>
+        <p class="muted">冊数や点数の変更は、試作版ではプログラムの設定で切り替えます（README参照）。</p>
+      </div>
+    </section>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+async function api(path, data) {
+  const r = await fetch(path, data ? {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(data)} : {});
+  if (r.status === 401 && !path.endsWith("/login")) { $("app").classList.add("hidden"); $("login").classList.remove("hidden"); }
+  return r.json();
+}
+function toast(t) { const d = document.createElement("div"); d.className = "toast"; d.textContent = t; document.body.appendChild(d); setTimeout(() => d.remove(), 2600); }
+function ask(title, body, okText = "実行する", input = null) {
+  return new Promise(res => {
+    const m = document.createElement("div"); m.className = "modal";
+    m.innerHTML = `<div class="box"><h2>${esc(title)}</h2><p>${esc(body)}</p>${input !== null ? `<input type="number" min="1" max="200" value="${input}" id="askIn">` : ""}
+      <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="ghost" id="askNo">やめる</button><button id="askOk">${esc(okText)}</button></div></div>`;
+    document.body.appendChild(m);
+    m.querySelector("#askNo").onclick = () => { m.remove(); res(null); };
+    m.querySelector("#askOk").onclick = () => { const v = input !== null ? +m.querySelector("#askIn").value : true; m.remove(); res(v); };
+  });
+}
+const ST = {pending: "申請中", approved: "承認済み", rejected: "見送り"};
+
+// ---------- 画面切り替え（1ページの中で切り替える） ----------
+const views = {dash: loadDash, stores: loadStores, results: loadResults, merge: loadMerge, check: loadCheck, settings: loadSettings};
+let view = "dash";
+function go(v, after) {
+  view = v;
+  document.querySelectorAll(".side button").forEach(b => b.classList.toggle("on", b.dataset.v === v));
+  for (const k in views) $("v-" + k).classList.toggle("hidden", k !== v);
+  views[v]().then(() => after && after());
+  window.scrollTo(0, 0);
+}
+document.querySelectorAll(".side button").forEach(b => b.onclick = () => go(b.dataset.v));
+
+$("btnLogin").onclick = async () => {
+  const r = await api("/api/admin/login", {password: $("pw").value});
+  if (!r.ok) { $("mLogin").innerHTML = `<div class="msg err">${esc(r.error)}</div>`; return; }
+  enter();
+};
+$("pw").addEventListener("keydown", e => { if (e.key === "Enter") $("btnLogin").click(); });
+function enter() { $("login").classList.add("hidden"); $("app").classList.remove("hidden"); go(view); }
+api("/api/admin/stores").then(r => { if (r.stores) enter(); });
+
+function badges(d) {
+  const set = (id, n) => { $(id).textContent = n; $(id).classList.toggle("hidden", !n); };
+  set("bPending", d.pending.length); set("bMerge", d.suggestions); set("bFlag", d.flagged.length);
+}
+
+// ---------- ダッシュボード ----------
+async function loadDash() {
+  const d = await api("/api/admin/dashboard"); if (!d.totals) return;
+  badges(d);
+  const t = d.totals;
+  $("dState").textContent = t.open ? "● 投票を受け付けています" : "○ 投票の受付を止めています";
+  const k = (l, v, u, cls = "") => `<div class="kpi ${cls}"><div class="l">${l}</div><div class="v">${v}<small>${u}</small></div></div>`;
+  $("kpis").innerHTML = k("参加店舗", t.stores, "店") + k("申請待ち", t.pending, "店") + k("発行したID", t.issued, "枚") + k("投票済み", t.used, "票", "blue") + k("投票率", t.rate, "%", "blue");
+  $("rateTxt").textContent = `発行 ${t.issued} 枚のうち ${t.used} 票が投票済み（無効にしたID ${t.void} 枚は除く）`;
+  $("rateNum").textContent = t.rate + "%"; $("rateBar").style.width = t.rate + "%";
+  const max = Math.max(1, ...d.daily.map(x => x.n));
+  $("chart").innerHTML = d.daily.length ? d.daily.map(x => `<div class="c"><b>${x.n}</b><i style="height:${x.n / max * 100}%"></i>${x.day.slice(5).replace("-", "/")}</div>`).join("")
+    : `<p class="muted">まだ投票がありません。</p>`;
+  $("prefTbl").innerHTML = `<table><tr><th>都道府県</th><th class="num">店舗</th><th class="num">発行</th><th class="num">投票</th><th style="width:35%">投票率</th></tr>` +
+    d.prefs.map(p => `<tr><td>${esc(p.pref)}</td><td class="num">${p.stores}</td><td class="num">${p.issued}</td><td class="num">${p.used}</td>
+      <td><div class="row" style="flex-wrap:nowrap"><div class="bar" style="flex:1"><i style="width:${p.rate}%"></i></div><span class="muted">${p.rate}%</span></div></td></tr>`).join("") + `</table>`;
+  const todo = (label, n, v, after) => `<a data-go="${v}" data-after="${after || ""}">${label}<span class="n ${n ? "" : "zero"}">${n ? n + "件" : "なし"}</span></a>`;
+  $("todo").innerHTML = todo("申請待ちの店舗を承認する", d.pending.length, "stores", "pending") + todo("同じ本かもしれない組み合わせを確認する", d.suggestions, "merge")
+    + todo("気になる点がある店舗を確認する", d.flagged.length, "check");
+  $("top5").innerHTML = d.top.length ? `<table>${d.top.map(x => `<tr><td class="num" style="width:30px"><b>${x.rank}</b></td><td>${esc(x.title)}<br><span class="muted">${esc(x.author)}</span></td><td class="num">${x.points}点</td></tr>`).join("")}</table>` : `<p class="muted">まだありません。</p>`;
+}
+$("todo").addEventListener("click", e => {
+  const a = e.target.closest("a[data-go]"); if (!a) return;
+  go(a.dataset.go, () => { if (a.dataset.after) { $("sf").value = a.dataset.after; renderStores(); } });
+});
+
+// ---------- 店舗・ID管理 ----------
+let stores = [], flaggedIds = new Set(), selected = null;
+async function loadStores() {
+  const [r, c] = await Promise.all([api("/api/admin/stores"), api("/api/admin/anomalies")]);
+  if (!r.stores) return;
+  stores = r.stores; flaggedIds = new Set(c.stores.filter(s => s.flags.length).map(s => s.store_id));
+  renderStores();
+  if (selected) openStore(selected);
+}
+function renderStores() {
+  const q = $("sq").value.trim(), f = $("sf").value;
+  const list = stores.filter(s => (!q || (s.name + s.branch + s.pref).includes(q)) &&
+    (!f || (f === "flag" ? flaggedIds.has(s.id) : s.status === f)));
+  $("storesTbl").innerHTML = `<table><tr><th>状態</th><th>書店名</th><th>都道府県</th><th class="num">発行</th><th class="num">投票</th><th style="width:22%">投票率</th></tr>` +
+    list.map(s => { const rate = s.issued ? Math.round(s.used / s.issued * 100) : 0;
+      return `<tr class="click ${s.id === selected ? "sel" : ""}" data-id="${s.id}"><td><span class="chip ${s.status}">${ST[s.status]}</span>${flaggedIds.has(s.id) ? ' <span class="chip flag">要確認</span>' : ""}</td>
+      <td><b>${esc(s.name)}</b> ${esc(s.branch)}</td><td>${esc(s.pref)}</td><td class="num">${s.status === "pending" ? `<span class="muted">申請${s.staff_count}</span>` : s.issued}</td><td class="num">${s.used}</td>
+      <td>${s.status === "approved" ? `<div class="row" style="flex-wrap:nowrap"><div class="bar" style="flex:1"><i style="width:${rate}%"></i></div><span class="muted">${rate}%</span></div>` : ""}</td></tr>`; }).join("")
+    + `</table>` + (list.length ? "" : `<p class="muted">該当する店舗はありません。</p>`);
+}
+$("sq").oninput = renderStores; $("sf").onchange = renderStores;
+$("storesTbl").addEventListener("click", e => { const tr = e.target.closest("tr[data-id]"); if (tr) { selected = +tr.dataset.id; renderStores(); openStore(selected); } });
+
+async function openStore(id) {
+  const d = await api("/api/admin/store?id=" + id); if (!d.store) return;
+  const s = d.store, b = d.ballots, live = b.filter(x => x.status !== "void");
+  const used = b.filter(x => x.status === "used").length, unused = b.filter(x => x.status === "unused").length, voids = b.length - live.length;
+  let h = `<div class="row" style="justify-content:space-between"><h2 style="margin:0">${esc(s.name)} ${esc(s.branch)}</h2><span class="chip ${s.status}">${ST[s.status]}</span></div>
+    <p class="muted" style="margin:4px 0">${esc(s.pref)}／${esc(s.contact)}<br>申請日 ${esc(s.created_at)}／申請人数 ${s.staff_count}人</p>`;
+  if (d.flags.length) h += `<div class="msg err">${d.flags.map(esc).join("<br>")}</div>`;
+  if (s.status === "pending") {
+    h += `<div class="msg info">申請中です。承認すると人数分の投票IDを発行します。</div>
+      <div class="row"><button data-act="approve">承認してIDを発行</button><button class="danger" data-act="reject">見送り</button></div>`;
+  } else if (s.status === "approved") {
+    h += `<div class="mini"><div><b>${live.length}</b>発行中</div><div><b>${used}</b>投票済み</div><div><b>${unused}</b>未使用</div><div><b>${voids}</b>無効</div></div>
+      <div class="row" style="margin-bottom:12px"><a href="/print.html?store=${s.id}" target="_blank"><button class="ghost small">投票券を印刷</button></a>
+      <button class="ghost small" data-act="add">IDを追加発行</button></div>
+      <h2 style="font-size:15px">発行したID</h2><p class="muted" style="margin-top:0">なくした・渡し間違えたIDは「無効にして再発行」で差し替えられます（未使用のものだけ）。</p>
+      <div class="ids">${b.map(x => `<div class="idc ${x.status}"><span class="code">${esc(x.code)}</span>
+        ${x.status === "used" ? `投票済み ${esc(x.used_at.slice(5, 16))}` : x.status === "void" ? "無効" : `未使用<br><button class="danger small" data-void="${esc(x.code)}">無効にして再発行</button>`}</div>`).join("")}</div>`;
+    if (d.books.length) h += `<h2 style="font-size:15px;margin-top:16px">この店でよく選ばれた本</h2><table>${d.books.map(x => `<tr><td>${esc(x.title)}</td><td class="num">${x.n}票</td></tr>`).join("")}</table>`;
+  }
+  $("detail").innerHTML = h; $("detail").dataset.id = s.id; $("detail").dataset.n = s.staff_count;
+}
+$("detail").addEventListener("click", async e => {
+  const t = e.target, id = +$("detail").dataset.id;
+  if (t.dataset.act === "approve") {
+    const n = await ask("承認してIDを発行", "発行する枚数を確認してください。", "発行する", +$("detail").dataset.n); if (!n) return;
+    const r = await api("/api/admin/approve", {id, count: n}); toast(r.ok ? `${r.issued}枚のIDを発行しました` : r.error);
+    if (r.ok && $("sf").value === "pending") $("sf").value = "";
+  } else if (t.dataset.act === "reject") {
+    if (!await ask("見送り", "この申請を見送りにしますか？", "見送りにする")) return;
+    await api("/api/admin/reject", {id}); toast("見送りにしました");
+  } else if (t.dataset.act === "add") {
+    const n = await ask("IDを追加発行", "追加する枚数を入れてください。", "追加する", 1); if (!n) return;
+    const r = await api("/api/admin/add-ids", {id, count: n}); toast(r.ok ? `${r.issued}枚追加しました` : r.error);
+  } else if (t.dataset.void) {
+    if (!await ask("無効にして再発行", `${t.dataset.void} を使えなくして、代わりのIDを1枚発行します。`, "無効にして再発行")) return;
+    const r = await api("/api/admin/void-id", {code: t.dataset.void, reissue: true}); toast(r.ok ? `新しいID：${r.new_code}` : r.error);
+  } else return;
+  loadStores(); api("/api/admin/dashboard").then(d => d.totals && badges(d));
+});
+
+// ---------- 集計結果 ----------
+async function loadResults() {
+  const r = await api("/api/admin/results"); if (!r.results) return;
+  const rank = r.points.every(p => p === 1) ? "5冊とも1票ずつ" : "順位で点数：" + r.points.join("・");
+  $("sum").textContent = `投票済み ${r.ballots_used} 票 ／ 発行ID ${r.ballots_issued} 枚（投票率 ${r.ballots_issued ? Math.round(r.ballots_used / r.ballots_issued * 100) : 0}%）　数え方：${rank}`;
+  $("resultsTbl").innerHTML = `<table><tr><th class="num">順位</th><th>書名</th><th>著者</th><th class="num">点数</th><th class="num">票数</th><th class="num">店舗数</th><th>実際に書かれた表記</th></tr>` +
+    r.results.map(x => `<tr><td class="num">${x.rank}</td><td>${esc(x.title)}${x.from_catalog ? "" : '<span class="tag">手入力のみ</span>'}</td><td>${esc(x.author)}</td>
+      <td class="num">${x.points}</td><td class="num">${x.votes}</td><td class="num">${x.stores}</td>
+      <td class="muted">${x.variants.length > 1 ? x.variants.map(v => `${esc(v.title)}（${esc(v.author || "著者なし")}）×${v.count}`).join("<br>") : ""}</td></tr>`).join("") + `</table>`;
+}
+
+// ---------- 名寄せ ----------
+async function loadMerge() {
+  const r = await api("/api/admin/suggestions"); if (!r.suggestions) return;
+  const box = g => `<div class="box"><b>${esc(g.title)}</b>${g.from_catalog ? "" : '<span class="tag">手入力</span>'}<br><span class="muted">${esc(g.author || "著者なし")}／${g.votes}票</span></div>`;
+  $("sugg").innerHTML = r.suggestions.length ? r.suggestions.map((s, i) => `
+    <div class="card" style="padding:14px">
+      <div class="pair">${box(s.absorb)}<div style="text-align:center">→<br><span class="muted">似ている度<br>${Math.round(s.score * 100)}%</span></div>${box(s.keep)}</div>
+      <div class="row" style="margin-top:10px;justify-content:flex-end">
+        <button class="small" data-m="${i}">同じ本としてまとめる（右に寄せる）</button>
+        <button class="ghost small" data-d="${i}">別の本</button>
+      </div></div>`).join("") : `<div class="msg ok">確認待ちの組み合わせはありません。</div>`;
+  window._sugg = r.suggestions;
+  $("merges").innerHTML = r.merges.length ? `<table><tr><th>まとめた元</th><th>まとめ先</th><th></th></tr>` +
+    r.merges.map(m => `<tr><td>${esc(m.src_label)}</td><td>${esc(m.dst_label)}</td><td><button class="danger small" data-u="${esc(m.src)}">取り消す</button></td></tr>`).join("") + `</table>`
+    : `<p class="muted">まだありません。</p>`;
+  $("bMerge").textContent = r.suggestions.length; $("bMerge").classList.toggle("hidden", !r.suggestions.length);
+}
+$("v-merge").addEventListener("click", async e => {
+  const d = e.target.dataset, s = window._sugg;
+  if (d.m) await api("/api/admin/merge", {src: s[d.m].absorb.key, dst: s[d.m].keep.key});
+  else if (d.d) await api("/api/admin/dismiss", {a: s[d.d].absorb.key, b: s[d.d].keep.key});
+  else if (d.u) await api("/api/admin/unmerge", {src: d.u});
+  else return;
+  loadMerge();
+});
+
+// ---------- 不正チェック ----------
+async function loadCheck() {
+  const r = await api("/api/admin/anomalies"); if (!r.stores) return;
+  $("checkTbl").innerHTML = `<table><tr><th>書店</th><th class="num">発行</th><th class="num">投票済み</th><th class="num">投票率</th><th class="num">同じ組合せ最大</th><th class="num">10分内最大</th><th>気になる点</th></tr>` +
+    r.stores.map(s => `<tr class="click" data-id="${s.store_id}"><td><b>${esc(s.store)}</b></td><td class="num">${s.issued}</td><td class="num">${s.used}</td><td class="num">${s.rate}%</td>
+      <td class="num">${s.same_max}</td><td class="num">${s.burst}</td><td class="flag">${s.flags.map(esc).join("<br>")}</td></tr>`).join("") + `</table>`;
+}
+$("checkTbl").addEventListener("click", e => { const tr = e.target.closest("tr[data-id]"); if (!tr) return; selected = +tr.dataset.id; go("stores"); });
+
+// ---------- 設定 ----------
+async function loadSettings() {
+  const r = await api("/api/admin/results"); const s = await api("/api/admin/stores"); if (!s.stores) return;
+  $("open").checked = s.open;
+  $("countRule").textContent = r.points.every(p => p === 1) ? `1人${r.points.length}冊まで・5冊とも1票ずつ` : `1人${r.points.length}冊まで・順位で点数（${r.points.join("・")}）`;
+}
+$("open").onchange = async () => { await api("/api/admin/settings", {open: $("open").checked}); toast($("open").checked ? "受付を始めました" : "受付を止めました"); };
+</script>
+</body>
+</html>

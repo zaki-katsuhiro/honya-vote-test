@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>投票券（印刷用）</title>
+<style>
+  body { font-family: "Hiragino Sans", sans-serif; margin: 0; color: #1d2433; }
+  .bar { padding: 12px 20px; background: #e8f0fe; display: flex; gap: 12px; align-items: center; }
+  .bar button { background: #1f6feb; color: #fff; border: 0; border-radius: 8px; padding: 8px 16px; font-weight: 600; cursor: pointer; }
+  .sheet { display: grid; grid-template-columns: 1fr 1fr; gap: 0; padding: 10mm; }
+  .ticket { border: 1px dashed #8a94a6; padding: 6mm 7mm; height: 52mm; page-break-inside: avoid; display: flex; flex-direction: column; justify-content: space-between; }
+  .ticket h3 { margin: 0; color: #1f6feb; font-size: 15px; }
+  .ticket .store { font-size: 12px; color: #5b6475; }
+  .ticket .id { font-family: "SF Mono", Menlo, monospace; font-size: 22px; letter-spacing: 2px; font-weight: 700; text-align: center; border: 2px solid #1f6feb; border-radius: 6px; padding: 4px; }
+  .ticket .how { font-size: 10.5px; color: #5b6475; line-height: 1.5; }
+  .used { opacity: .35; }
+  @media print { .bar { display: none; } .sheet { padding: 0; } @page { size: A4; margin: 10mm; } }
+</style>
+<meta name="robots" content="noindex, nofollow">
+<script src="books.js"></script>
+<script src="demo-api.js"></script>
+</head>
+<body>
+<div class="bar"><b id="title">読み込み中…</b><button onclick="print()">印刷する</button><span id="note" style="font-size:13px;color:#5b6475"></span></div>
+<div class="sheet" id="sheet"></div>
+<script>
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const sid = new URLSearchParams(location.search).get("store");
+fetch("/api/admin/ballots?store_id=" + encodeURIComponent(sid)).then(r => r.json()).then(r => {
+  if (!r.ballots) { document.getElementById("title").textContent = r.error || "表示できません（管理ページでログインしてください）"; return; }
+  const name = `${r.store.name} ${r.store.branch || ""}`.trim();
+  document.getElementById("title").textContent = `${name}　投票券 ${r.ballots.length}枚`;
+  document.getElementById("note").textContent = "点線で切り取って、従業員さん1人に1枚ずつお配りください。薄く出ているのは投票済みのIDです。";
+  const url = location.href.replace(/print\.html.*$/, "");
+  document.getElementById("sheet").innerHTML = r.ballots.map(b => `
+    <div class="ticket ${b.used ? "used" : ""}">
+      <div><h3>本屋大賞 投票券</h3><div class="store">${esc(name)}</div></div>
+      <div class="id">${esc(b.code)}</div>
+      <div class="how">投票ページ：${esc(url)}<br>上のIDを入力して、推したい本を5冊まで選んでください。<br>このIDで投票できるのは1回だけです。</div>
+    </div>`).join("");
+});
+</script>
+</body>
+</html>

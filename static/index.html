@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>本屋大賞 投票ページ（試作）</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <h1>本屋大賞 投票ページ</h1>
+  <p>お名前・メールアドレスなどの個人情報はお預かりしません。投票券のIDだけで投票できます。</p>
+</header>
+<main>
+  <div class="vhero"><img src="/img/hero_vote.jpg" alt="本を手に笑顔で話す書店員さんたち">
+    <div class="t"><b><span class="nw">いちばん売りたい本に、</span><span class="nw">あなたの1票を。</span></b><span>投票券のIDで、推したい本を最大5冊まで選べます。</span></div></div>
+  <div class="steps"><span id="st1" class="on">1. IDを入力</span><span id="st2">2. 本を選ぶ</span><span id="st3">3. 確認</span><span id="st4">4. 完了</span></div>
+
+  <!-- 1. ID入力 -->
+  <section id="s1" class="card">
+    <h2>投票券のIDを入力してください</h2>
+    <p class="muted">お店から配られた投票券に書かれている12文字のIDです。ハイフン（-）や大文字・小文字は気にせず入力して大丈夫です。</p>
+    <label for="code">投票ID</label>
+    <input id="code" type="text" class="code" placeholder="例：K7HM-2QXP-9RTA" autocomplete="off" autocapitalize="characters">
+    <div id="m1"></div>
+    <button class="big" id="btnCheck" style="margin-top:14px">次へ</button>
+  </section>
+
+  <!-- 2. 本を選ぶ -->
+  <section id="s2" class="card hidden">
+    <div class="msg info" id="storeInfo"></div>
+    <h2>推したい本を最大<span class="maxn">5</span>冊まで選んでください</h2>
+    <p class="muted">書名か著者名を入れると候補が出ます。候補から選ぶと書き間違いが起きません。</p>
+    <label for="q">本を探す</label>
+    <input id="q" type="text" placeholder="書名または著者名（2文字くらいから）" autocomplete="off">
+    <div id="hits" class="results hidden"></div>
+    <details style="margin-top:12px">
+      <summary class="muted" style="cursor:pointer">候補に出てこない本を入れる</summary>
+      <div style="padding:8px 0">
+        <label for="ft">書名</label><input id="ft" type="text" maxlength="100">
+        <label for="fa">著者名</label><input id="fa" type="text" maxlength="60">
+        <button class="ghost" id="btnFree" style="margin-top:10px">この本を追加</button>
+      </div>
+    </details>
+    <h2 style="margin-top:22px">選んだ本 <span id="cnt" class="muted">0 / 5</span></h2>
+    <ul id="picked" class="picked"></ul>
+    <p id="empty" class="muted">まだ選ばれていません。</p>
+    <div id="m2"></div>
+    <button class="big" id="btnToConfirm" disabled>確認へ進む</button>
+  </section>
+
+  <!-- 3. 確認 -->
+  <section id="s3" class="card hidden">
+    <h2>この内容で投票しますか？</h2>
+    <p class="muted">投票すると、このIDは使用済みになり、やり直しはできません。</p>
+    <ul id="confirmList" class="picked"></ul>
+    <div id="m3"></div>
+    <div class="row" style="margin-top:12px">
+      <button class="ghost" id="btnBack">選び直す</button>
+      <button id="btnVote" style="flex:1">この内容で投票する</button>
+    </div>
+  </section>
+
+  <!-- 4. 完了 -->
+  <section id="s4" class="card hidden">
+    <img class="pic" src="/img/done.jpg" alt="本の形の投票箱にカードが入るイラスト">
+    <h2 style="text-align:center">投票ありがとうございました</h2>
+    <div class="msg ok">投票を受け付けました。このIDは使用済みになりました。</div>
+    <p class="muted">この画面は閉じていただいて大丈夫です。</p>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let MAX = 5, code = "", picked = [];
+
+async function api(path, data) {
+  const r = await fetch(path, data ? {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(data)} : {});
+  return r.json();
+}
+function show(n) {
+  for (let i = 1; i <= 4; i++) { $("s" + i).classList.toggle("hidden", i !== n); $("st" + i).classList.toggle("on", i === n); }
+  window.scrollTo(0, 0);
+}
+function msg(el, text, type = "err") { $(el).innerHTML = text ? `<div class="msg ${type}">${esc(text)}</div>` : ""; }
+
+// QRから来た場合に備えて ?id= を自動で入れる
+const qsId = new URLSearchParams(location.search).get("id");
+if (qsId) $("code").value = qsId;
+
+api("/api/status").then(s => {
+  MAX = s.max_books; document.querySelectorAll(".maxn").forEach(e => e.textContent = MAX);
+  if (!s.open) msg("m1", "現在、投票の受付期間外です。", "info");
+});
+
+$("btnCheck").onclick = async () => {
+  msg("m1", "");
+  const r = await api("/api/check", {code: $("code").value});
+  if (!r.ok) return msg("m1", r.error);
+  code = r.code;
+  $("storeInfo").textContent = `${r.store} の投票券（ID：${r.code}）で投票します`;
+  show(2); $("q").focus();
+};
+$("code").addEventListener("keydown", e => { if (e.key === "Enter") $("btnCheck").click(); });
+
+let timer;
+$("q").addEventListener("input", () => {
+  clearTimeout(timer);
+  timer = setTimeout(async () => {
+    const q = $("q").value.trim();
+    if (!q) { $("hits").classList.add("hidden"); return; }
+    const r = await api("/api/books?q=" + encodeURIComponent(q));
+    $("hits").classList.remove("hidden");
+    $("hits").innerHTML = r.books.length ? r.books.map(b =>
+      `<div class="hit" data-id="${esc(b.book_id)}" data-t="${esc(b.title)}" data-a="${esc(b.author)}">
+         <b>${esc(b.title)}</b><span class="muted">${esc(b.author)}／${esc(b.publisher)}（${esc(b.pubdate)}）</span></div>`).join("")
+      : `<div class="hit muted" style="cursor:default">見つかりませんでした。下の「候補に出てこない本を入れる」から入力できます。</div>`;
+  }, 200);
+});
+$("hits").addEventListener("click", e => {
+  const h = e.target.closest(".hit[data-id]"); if (!h) return;
+  add({book_id: h.dataset.id, title: h.dataset.t, author: h.dataset.a});
+  $("q").value = ""; $("hits").classList.add("hidden");
+});
+$("btnFree").onclick = () => {
+  const t = $("ft").value.trim(), a = $("fa").value.trim();
+  if (!t) return msg("m2", "書名を入れてください。");
+  add({title: t, author: a, free: true});
+  $("ft").value = ""; $("fa").value = "";
+};
+
+function add(b) {
+  msg("m2", "");
+  if (picked.length >= MAX) return msg("m2", `選べるのは${MAX}冊までです。`);
+  if (b.book_id && picked.some(p => p.book_id === b.book_id)) return msg("m2", "その本はもう選ばれています。");
+  picked.push(b); render();
+}
+function li(b, i, removable) {
+  return `<li><span class="num">${i + 1}</span><span class="t">${esc(b.title)}${b.free ? '<span class="tag">手入力</span>' : ""}<small>${esc(b.author || "（著者名なし）")}</small></span>
+    ${removable ? `<span class="row"><button class="ghost small" data-up="${i}" ${i === 0 ? "disabled" : ""}>↑</button><button class="danger small" data-del="${i}">外す</button></span>` : ""}</li>`;
+}
+function render() {
+  $("picked").innerHTML = picked.map((b, i) => li(b, i, true)).join("");
+  $("empty").classList.toggle("hidden", picked.length > 0);
+  $("cnt").textContent = `${picked.length} / ${MAX}`;
+  $("btnToConfirm").disabled = picked.length === 0;
+}
+$("picked").addEventListener("click", e => {
+  const d = e.target.dataset;
+  if (d.del !== undefined) picked.splice(+d.del, 1);
+  if (d.up !== undefined && +d.up > 0) { const i = +d.up; [picked[i - 1], picked[i]] = [picked[i], picked[i - 1]]; }
+  render();
+});
+$("btnToConfirm").onclick = () => { $("confirmList").innerHTML = picked.map((b, i) => li(b, i, false)).join(""); msg("m3", ""); show(3); };
+$("btnBack").onclick = () => show(2);
+$("btnVote").onclick = async () => {
+  $("btnVote").disabled = true;
+  const r = await api("/api/vote", {code, items: picked.map(b => b.book_id ? {book_id: b.book_id} : {title: b.title, author: b.author})});
+  $("btnVote").disabled = false;
+  if (!r.ok) return msg("m3", r.error);
+  show(4);
+};
+</script>
+</body>
+</html>
